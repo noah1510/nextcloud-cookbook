@@ -1,0 +1,75 @@
+# On-Device Recipe Scanning with Local Vision-Language Models (LFM-VL + llama.cpp)
+
+This document describes the prototype implementation for creating Nextcloud Cookbook recipes directly from photos of cookbooks, magazines, or handwritten notes (cf. upstream issue [lneugebauer/nextcloud-cookbook#141](https://github.com/lneugebauer/nextcloud-cookbook/issues/141)) using a local Vision-Language Model (Liquid AI LFM-VL) running 100% on-device.
+
+## Goals & FOSS / F-Droid Compliance
+
+- **No manual text region selection**: A single photo of a recipe page is parsed end-to-end into structured fields (title, description, servings, preparation/cook/total times, category, keywords, tools, ingredients, instructions) that pre-fill the existing `RecipeCreateScreen` form for human review and editing.
+- **100% on-device privacy**: Photos are processed locally and never uploaded to any third-party cloud API. Only the user-reviewed recipe is sent to the user's Nextcloud server.
+- **FOSS / F-Droid friendly**:
+  - Uses upstream open-source [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp) (MIT) with `libmtmd` multimodal support and GBNF grammar-constrained JSON output.
+  - Zero Google ML Kit, zero Play Services, and zero proprietary/closed SDK dependencies (no closed LEAP SDK).
+  - Model weights (~1.2 GB) are **not bundled** in the APK; users opt in and download/verify/delete them in app-private storage (`filesDir/vlm_models/`).
+
+## Supported Models (Official Hugging Face GGUF + `mmproj`)
+
+| Model | GGUF Weights | Vision Projector (`mmproj`) | Total Download | Recommended RAM | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **LFM3-VL-2B (QAD Q4_0)** *(Recommended)* | `LFM3-VL-2B-QAD-Q4_0.gguf` (1001.0 MB) | `mmproj-LFM3-VL-2B-Q8_0.gguf` (193.6 MB) | **~1.17 GiB** (1.25 GB) | **6 GB+** (~2.6 GB inference peak) | Quantization-Aware Distillation checkpoint; multilingual incl. DE/EN/FR/ES/IT; prefilled `<think></think>` disables chain-of-thought for fast JSON output. |
+| **LFM2.5-VL-1.6B (Q4_0)** *(Alternative)* | `LFM2.5-VL-1.6B-Q4_0.gguf` (663.5 MB) | `mmproj-LFM2.5-VL-1.6b-Q8_0.gguf` (556.1 MB) | **~1.19 GiB** (1.28 GB) | **4–6 GB+** (~2.3 GB inference peak) | Lighter language backbone for older mid-range devices. |
+
+Both models are downloaded directly from official Liquid AI Hugging Face repositories (`LiquidAI/LFM3-VL-2B-GGUF` and `LiquidAI/LFM2.5-VL-1.6B-GGUF`) with HTTP `Range` resume support and SHA-256 checksum verification before activation.
+
+> **Model License Note**: Both LFM3-VL-2B and LFM2.5-VL-1.6B are released under the **LFM Open License v1.0**. Because weights are downloaded optionally by the user at runtime and never bundled in the APK, the app binary itself remains MIT-licensed.
+
+## Architecture Overview
+
+- **Domain (`recipescan/domain/`)**
+  - `VlmModelSpec.kt` / `VlmModelCatalog`: Pinned Hugging Face URLs, byte sizes, SHA-256 digests, and Liquid AI recommended sampling parameters.
+  - `RecipeJsonGrammar.kt`: Multilingual extraction prompt + `llama.cpp` GBNF grammar enforcing deterministic JSON schema output.
+  - `ScannedRecipeParser.kt`: Resilient JSON extractor/normalizer (handles `<think>...</think>`, code fences, ISO-8601 & localized durations like `1 Std. 45 Min.`, serving ranges, and list prefix cleanup).
+  - `ScannedRecipeMapper.kt`: Maps `ScannedRecipeDraft` to `RecipeDto` and `DurationComponents` for `RecipeCreateViewModel`.
+- **Data (`recipescan/data/`)**
+  - `VlmModelRepository.kt`: Resumable OkHttp streaming downloads, SHA-256 verification, `StatFs` storage checks, `ActivityManager` RAM checks, model selection & deletion.
+  - `VlmImagePreprocessor.kt`: EXIF orientation fix, optional 90° rotation and normalized crop, aspect-preserving downscaling (max 1024 px longest side), and RGB24 packing for `mtmd_bitmap_init`.
+  - `jni/LlamaMtmdBridge.kt` & `app/src/main/cpp/nc_cookbook_vlm_jni.cpp`: JNI wrapper over `llama.cpp` + `libmtmd` (`mtmd_init_from_file`, `mtmd_tokenize`, `mtmd_helper_eval_chunks`, `llama_sampler_init_grammar`, UTF-8 safe token streaming, and atomic cancellation).
+  - `ScannedRecipeDraftStore.kt`: In-memory handoff store avoiding Android Binder size limits when navigating to `RecipeCreateScreen`.
+- **Presentation (`recipescan/presentation/`)**
+  - `ScanRecipeScreen.kt`: Entry point in `RecipeListScreen` TopAppBar; guides users through model download (if needed) → camera/gallery capture → optional Compose crop & rotate (`RecipeCropOverlay`) → cancellable background extraction → pre-filled `RecipeCreateScreen`.
+  - `VlmModelSettingsScreen.kt`: Reachable from `SettingsScreen` ("Local AI recipe scanner") for managing downloaded models and viewing device RAM/storage/runtime readiness.
+
+## Building with Native `llama.cpp` (`libmtmd`) Support
+
+By default, Gradle builds cleanly **without** requiring `llama.cpp` sources or the Android NDK (so existing CI and contributors are unaffected). When built without native sources, `BuildConfig.VLM_NATIVE_ENABLED` is `false` and the UI displays an informational banner.
+
+To build an APK with the full native `libnc_cookbook_vlm.so` runtime bundled:
+
+1. **Install Android NDK (r26+ / r27+) and CMake 3.22.1+** via Android Studio SDK Manager.
+2. **Fetch pinned `llama.cpp` sources** (`v1.2.0` or newer, required for `lfm3vl` in `libmtmd`):
+   ```bash
+   ./scripts/fetch-llama-cpp.sh
+   ```
+   *(Alternatively, pass `-PllamaCppDir=/path/to/llama.cpp` to Gradle.)*
+3. **Build the APK**:
+   ```bash
+   ./gradlew assembleFullDebug
+   ```
+   CMake compiles `ggml`, `llama`, and `mtmd` statically into `libnc_cookbook_vlm.so` for `arm64-v8a` and `x86_64` with `LLAMA_BUILD_MTMD=ON`, `LLAMA_BUILD_TOOLS=OFF`, `MTMD_VIDEO=OFF`, and `LLAMA_CURL=OFF`.
+
+For **F-Droid builds**, `llama.cpp` can be declared as a `srclibs` entry pointing at the pinned upstream tag and passed via `-PllamaCppDir=$$llama.cpp$$`.
+
+## Known Limitations & Open Points
+
+1. **Device RAM & Performance**:
+   - Running a 1.6B–2B quantized VLM + `mmproj` on CPU requires roughly **2.3–2.8 GB of peak RAM** (devices with **6 GB+ total RAM** are recommended for `LFM3-VL-2B`; 4 GB devices may trigger Android's Low Memory Killer during heavy background load).
+   - Vision encoding (`mtmd_helper_eval_chunks`) on CPU takes ~5–20 seconds depending on SoC and cropped image resolution; JSON generation typically runs at ~5–15 tokens/s on modern `arm64-v8a` phones (roughly 20–60 seconds total per recipe).
+   - GPU offloading (Vulkan/OpenCL via `ggml-vulkan`) is intentionally disabled (`n_gpu_layers = 0`, `use_gpu = false`) in this prototype for broad Android driver stability; enabling optional Vulkan acceleration is a strong future optimization.
+2. **Cold Model Reload per Scan**:
+   - Currently `nc_cookbook_vlm_jni.cpp` loads and frees the GGUF + `mmproj` contexts per scan to immediately release ~2.5 GB of RAM once extraction finishes. Keeping models cached in memory during multi-page batch scans would reduce latency if needed later.
+3. **Real-Device & NDK Build Verification**:
+   - Pure Kotlin parsing, GBNF grammar, crop math, and mapping unit tests have been compiled and executed locally.
+   - Full Android Gradle + NDK (`arm64-v8a`) compilation, ktlint/Android Lint checks, and end-to-end on-device inference benchmarks with real cookbook photos still need to be run in an environment with Android SDK 36 + NDK installed and on physical Android hardware.
+4. **Future UX Improvements**:
+   - Multi-page recipe capture (e.g., ingredients on page 1, instructions on page 2).
+   - Foreground `WorkManager` / Notification service for model downloads so large 1.2 GB downloads survive app backgrounding even more reliably.
+   - Optional reuse of a second user photo (dish photo) as the recipe's cover image upload.

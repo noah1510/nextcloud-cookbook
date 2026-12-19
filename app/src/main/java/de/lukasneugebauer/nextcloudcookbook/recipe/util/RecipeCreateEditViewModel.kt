@@ -20,6 +20,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipe.domain.usecase.GetAllKeywords
 import de.lukasneugebauer.nextcloudcookbook.recipe.domain.util.ImageCompressionService
 import de.lukasneugebauer.nextcloudcookbook.recipe.util.RecipeConstants.DEFAULT_YIELD
 import de.lukasneugebauer.nextcloudcookbook.recipe.util.RecipeConstants.UNCATEGORIZED_RECIPE
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.PrefilledRecipeData
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.launchIn
@@ -80,6 +81,13 @@ abstract class RecipeCreateEditViewModel(
     }
 
     abstract fun save()
+
+    protected fun applyPrefilledRecipe(prefilled: PrefilledRecipeData) {
+        prepTime = prefilled.prepTime
+        cookTime = prefilled.cookTime
+        totalTime = prefilled.totalTime
+        recipeDto = prefilled.recipeDto
+    }
 
     private fun createSuccessState() =
         RecipeCreateEditState.Success(

@@ -18,6 +18,7 @@ import de.lukasneugebauer.nextcloudcookbook.core.domain.model.RecipeOfTheDay
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_RECIPE_OF_THE_DAY_ID
+import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_VLM_MODEL_ID
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.IS_SHOW_INGREDIENT_SYNTAX_INDICATOR_DEFAULT
 import de.lukasneugebauer.nextcloudcookbook.settings.util.SettingsConstants.STAY_AWAKE_DEFAULT
 import de.lukasneugebauer.nextcloudcookbook.settings.util.SettingsConstants.STAY_AWAKE_KEY
@@ -93,6 +94,7 @@ class PreferencesManager
             val RECIPE_OF_THE_DAY_UPDATED_AT = longPreferencesKey("recipe_of_the_day_updated_at")
             val ALLOW_SELF_SIGNED_CERTIFICATES = booleanPreferencesKey("allow_self_signed_certificates")
             val IS_SHOW_INGREDIENT_SYNTAX_INDICATOR = booleanPreferencesKey("is_show_ingredient_syntax_indicator")
+            val SELECTED_VLM_MODEL_ID = stringPreferencesKey("selected_vlm_model_id")
         }
 
         val preferencesFlow =
@@ -120,6 +122,8 @@ class PreferencesManager
                             ?: DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER
                     val allowSelfSignedCertificates =
                         preferences[PreferencesKeys.ALLOW_SELF_SIGNED_CERTIFICATES] ?: ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
+                    val selectedVlmModelId =
+                        preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] ?: DEFAULT_VLM_MODEL_ID
 
                     de.lukasneugebauer.nextcloudcookbook.core.domain.model.Preferences(
                         isShowIngredientSyntaxIndicator = isShowIngredientSyntaxIndicator,
@@ -143,6 +147,7 @@ class PreferencesManager
                             ),
                         allowSelfSignedCertificates = allowSelfSignedCertificates,
                         recipeImageUploadFolder = recipeImageUploadFolder,
+                        selectedVlmModelId = selectedVlmModelId,
                     )
                 }
 
@@ -181,6 +186,11 @@ class PreferencesManager
         suspend fun updateRecipeImageUploadFolder(recipeImageUploadFolder: String) =
             context.dataStore54.edit { preferences ->
                 preferences[PreferencesKeys.RECIPE_IMAGE_UPLOAD_FOLDER] = recipeImageUploadFolder
+            }
+
+        suspend fun updateSelectedVlmModelId(modelId: String) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] = modelId
             }
 
         suspend fun clearPreferences() {

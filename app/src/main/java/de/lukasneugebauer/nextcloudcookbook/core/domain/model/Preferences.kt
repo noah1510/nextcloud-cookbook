@@ -9,6 +9,7 @@ data class Preferences(
     val recipeOfTheDay: RecipeOfTheDay,
     val allowSelfSignedCertificates: Boolean,
     val recipeImageUploadFolder: String = Constants.DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER,
+    val selectedVlmModelId: String = Constants.DEFAULT_VLM_MODEL_ID,
 )
 
 val LocalPreferences = compositionLocalOf<Preferences?> { null }

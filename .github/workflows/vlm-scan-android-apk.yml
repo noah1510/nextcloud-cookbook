@@ -1,0 +1,87 @@
+name: Build VLM Scan Android APK
+
+on:
+  push:
+    branches:
+      - feat/recipe-vlm-scan
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: Android ABI filter(s) for llama.cpp native build
+        required: true
+        default: arm64-v8a
+        type: choice
+        options:
+          - arm64-v8a
+          - arm64-v8a,x86_64
+      include_llama_cpp:
+        description: Build and bundle native llama.cpp/libmtmd library (libnc_cookbook_vlm.so)
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vlm-scan-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-vlm-apk:
+    if: github.repository != 'lneugebauer/nextcloud-cookbook'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ABI_FILTERS: ${{ inputs.abi || 'arm64-v8a' }}
+      INCLUDE_LLAMA_CPP: ${{ github.event_name != 'workflow_dispatch' || inputs.include_llama_cpp }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: zulu
+
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Create empty keystore.properties
+        run: touch keystore.properties
+
+      - name: Install Android NDK and CMake
+        if: env.INCLUDE_LLAMA_CPP == 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Fetch pinned llama.cpp sources
+        if: env.INCLUDE_LLAMA_CPP == 'true'
+        run: ./scripts/fetch-llama-cpp.sh
+
+      - name: Run ktlintCheck
+        run: ./gradlew ktlintCheck --no-daemon
+
+      - name: Run unit tests (fullDebug)
+        run: ./gradlew testFullDebugUnitTest --no-daemon -PvlmAbiFilters="$ABI_FILTERS"
+
+      - name: Build Full Debug APK
+        run: ./gradlew assembleFullDebug --no-daemon -PvlmAbiFilters="$ABI_FILTERS"
+
+      - name: Verify APK contents
+        run: |
+          APK_PATH="app/build/outputs/apk/full/debug/app-full-debug.apk"
+          ls -lh "$APK_PATH"
+          if [ "$INCLUDE_LLAMA_CPP" = "true" ]; then
+            unzip -l "$APK_PATH" | grep "libnc_cookbook_vlm.so"
+          fi
+          cp "$APK_PATH" "$RUNNER_TEMP/nextcloud-cookbook-vlm-scan-${ABI_FILTERS//,/-}-debug.apk"
+
+      - name: Upload VLM Scan Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextcloud-cookbook-vlm-scan-${{ github.run_number }}
+          path: ${{ runner.temp }}/nextcloud-cookbook-vlm-scan-*.apk
+          retention-days: 14

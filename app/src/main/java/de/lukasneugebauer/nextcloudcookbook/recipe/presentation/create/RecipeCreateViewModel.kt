@@ -14,6 +14,8 @@ import de.lukasneugebauer.nextcloudcookbook.recipe.domain.state.ifSuccess
 import de.lukasneugebauer.nextcloudcookbook.recipe.domain.usecase.GetAllKeywordsUseCase
 import de.lukasneugebauer.nextcloudcookbook.recipe.domain.util.ImageCompressionService
 import de.lukasneugebauer.nextcloudcookbook.recipe.util.RecipeCreateEditViewModel
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.ScannedRecipeDraftStore
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeMapper
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -26,6 +28,7 @@ class RecipeCreateViewModel
         getAllKeywordsUseCase: GetAllKeywordsUseCase,
         imageCompressionService: ImageCompressionService,
         private val recipeRepository: RecipeRepository,
+        private val scannedRecipeDraftStore: ScannedRecipeDraftStore,
         savedStateHandle: SavedStateHandle,
     ) : RecipeCreateEditViewModel(
             categoryRepository,
@@ -34,6 +37,15 @@ class RecipeCreateViewModel
             recipeRepository,
             savedStateHandle,
         ) {
+        init {
+            val draftId: String? = savedStateHandle["draftId"]
+            draftId
+                ?.let { scannedRecipeDraftStore.consume(it) }
+                ?.let { draft ->
+                    applyPrefilledRecipe(ScannedRecipeMapper.toPrefilledRecipeData(draft))
+                }
+        }
+
         override fun save() {
             _uiState.value.ifSuccess {
                 dismissConflict()

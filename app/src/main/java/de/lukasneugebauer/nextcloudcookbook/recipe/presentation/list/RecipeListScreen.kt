@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -73,6 +74,7 @@ import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.generated.destinations.DownloadRecipeScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.RecipeCreateScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.RecipeDetailScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.ScanRecipeScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import com.ramcosta.composedestinations.result.NavResult
 import com.ramcosta.composedestinations.result.ResultRecipient
@@ -144,6 +146,7 @@ fun RecipeListScreenWrapper(
                             },
                         orderState = orderState,
                         onBackClick = { navigator.navigateUp() },
+                        onScanPhotoClick = { navigator.navigate(ScanRecipeScreenDestination) },
                         onImportClick = { navigator.navigate(DownloadRecipeScreenDestination(sharedText = null)) },
                         onReorder = { viewModel.updateOrder(it) },
                         onSearchClick = { viewModel.toggleSearchAppBarVisibility() },
@@ -155,7 +158,7 @@ fun RecipeListScreenWrapper(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    navigator.navigate(RecipeCreateScreenDestination)
+                    navigator.navigate(RecipeCreateScreenDestination())
                 },
             ) {
                 Icon(
@@ -298,6 +301,7 @@ private fun TopAppBar(
     categoryName: String?,
     orderState: RecipeListScreenOrder,
     onBackClick: () -> Unit,
+    onScanPhotoClick: () -> Unit,
     onImportClick: () -> Unit,
     onReorder: (RecipeListScreenOrder) -> Unit,
     onSearchClick: () -> Unit,
@@ -329,6 +333,12 @@ private fun TopAppBar(
                 Icon(
                     Icons.Default.Refresh,
                     contentDescription = stringResource(R.string.recipe_force_refresh),
+                )
+            }
+            IconButton(onClick = onScanPhotoClick) {
+                Icon(
+                    Icons.Outlined.DocumentScanner,
+                    contentDescription = stringResource(R.string.recipe_scan_from_photo),
                 )
             }
             IconButton(onClick = onImportClick) {
@@ -591,6 +601,7 @@ private fun TopAppBarPreview() {
             categoryName = null,
             orderState = RecipeListScreenOrder.ALPHABETICAL_ASC,
             onBackClick = {},
+            onScanPhotoClick = {},
             onImportClick = {},
             onReorder = {},
             onSearchClick = {},
@@ -607,6 +618,7 @@ private fun TopAppBarWithCategoryNamePreview() {
             categoryName = "Lorem ipsum",
             orderState = RecipeListScreenOrder.ALPHABETICAL_ASC,
             onBackClick = {},
+            onScanPhotoClick = {},
             onImportClick = {},
             onReorder = {},
             onSearchClick = {},

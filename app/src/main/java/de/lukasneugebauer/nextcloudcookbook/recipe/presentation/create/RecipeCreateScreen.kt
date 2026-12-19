@@ -26,6 +26,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipe.util.ConflictState
 fun AnimatedVisibilityScope.RecipeCreateScreen(
     navigator: DestinationsNavigator,
     resultNavigator: ResultBackNavigator<String>,
+    @Suppress("UNUSED_PARAMETER") draftId: String? = null,
     viewModel: RecipeCreateViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()

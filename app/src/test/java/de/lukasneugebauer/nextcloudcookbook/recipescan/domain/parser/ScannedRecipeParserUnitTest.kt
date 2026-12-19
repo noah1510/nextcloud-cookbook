@@ -1,0 +1,140 @@
+package de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScannedRecipeParserUnitTest {
+    private val parser = ScannedRecipeParser()
+
+    @Test
+    fun `parses valid schema-constrained German recipe JSON`() {
+        val raw =
+            """
+            {
+              "name": "Klassische Pfannkuchen",
+              "description": "Schnelle dünne Eierkuchen für die ganze Familie",
+              "servings": 4,
+              "prepTimeMinutes": 10,
+              "cookTimeMinutes": 20,
+              "totalTimeMinutes": 30,
+              "category": "Hauptgericht",
+              "keywords": ["Vegetarisch", "Schnell"],
+              "tools": ["Pfanne", "Schneebesen"],
+              "ingredients": ["250 g Mehl", "400 ml Milch", "3 Eier", "1 Prise Salz"],
+              "instructions": [
+                "Mehl, Milch, Eier und Salz glatt rühren.",
+                "In einer heißen Pfanne goldbraun ausbacken."
+              ]
+            }
+            """.trimIndent()
+
+        val result = parser.parse(raw)
+        assertTrue(result.isSuccess)
+        val draft = result.getOrThrow()
+
+        assertEquals("Klassische Pfannkuchen", draft.name)
+        assertEquals("Schnelle dünne Eierkuchen für die ganze Familie", draft.description)
+        assertEquals(4, draft.servings)
+        assertEquals(10, draft.prepTimeMinutes)
+        assertEquals(20, draft.cookTimeMinutes)
+        assertEquals(30, draft.totalTimeMinutes)
+        assertEquals("Hauptgericht", draft.category)
+        assertEquals(listOf("Vegetarisch", "Schnell"), draft.keywords)
+        assertEquals(listOf("Pfanne", "Schneebesen"), draft.tools)
+        assertEquals(listOf("250 g Mehl", "400 ml Milch", "3 Eier", "1 Prise Salz"), draft.ingredients)
+        assertEquals(2, draft.instructions.size)
+    }
+
+    @Test
+    fun `strips think tags and markdown code fences around JSON`() {
+        val raw =
+            """
+            <think>
+            Let me inspect the cookbook page carefully. Title is Käsekuchen.
+            </think>
+            ```json
+            {
+              "name": "Käsekuchen",
+              "description": "",
+              "servings": 12,
+              "prepTimeMinutes": 25,
+              "cookTimeMinutes": 60,
+              "totalTimeMinutes": null,
+              "category": "Kuchen",
+              "keywords": [],
+              "tools": [],
+              "ingredients": ["- 500 g Quark", "• 150 g Zucker"],
+              "instructions": ["1. Alle Zutaten verrühren.", "2) Bei 180 °C 60 Minuten backen."]
+            }
+            ```
+            """.trimIndent()
+
+        val draft = parser.parse(raw).getOrThrow()
+        assertEquals("Käsekuchen", draft.name)
+        assertEquals(12, draft.servings)
+        assertEquals(25, draft.prepTimeMinutes)
+        assertEquals(60, draft.cookTimeMinutes)
+        // Computed fallback from prep + cook when totalTimeMinutes is null
+        assertEquals(85, draft.totalTimeMinutes)
+        assertEquals(listOf("500 g Quark", "150 g Zucker"), draft.ingredients)
+        assertEquals(
+            listOf("Alle Zutaten verrühren.", "Bei 180 °C 60 Minuten backen."),
+            draft.instructions,
+        )
+    }
+
+    @Test
+    fun `parses localized and ISO-8601 duration formats and string servings`() {
+        val raw =
+            """
+            {
+              "title": "Rindergulasch",
+              "servings": "4-6 Portionen",
+              "prepTime": "25 Min.",
+              "cookTime": "1 Std. 45 Min.",
+              "totalTime": "PT2H10M0S",
+              "ingredients": ["800 g Rindfleisch", "1 Prise Salz", "1 Prise Salz"],
+              "instructions": ["Fleisch anbraten.", "Schmoren lassen."]
+            }
+            """.trimIndent()
+
+        val draft = parser.parse(raw).getOrThrow()
+        assertEquals("Rindergulasch", draft.name)
+        assertEquals(4, draft.servings)
+        assertEquals(25, draft.prepTimeMinutes)
+        assertEquals(105, draft.cookTimeMinutes)
+        assertEquals(130, draft.totalTimeMinutes)
+        // Duplicate ingredients across recipe sections are preserved
+        assertEquals(listOf("800 g Rindfleisch", "1 Prise Salz", "1 Prise Salz"), draft.ingredients)
+    }
+
+    @Test
+    fun `handles braces inside JSON strings correctly when extracting JSON`() {
+        val raw =
+            """
+            Output:
+            {"name":"Tarte {Special}","description":"Notes } here","servings":null,"prepTimeMinutes":null,"cookTimeMinutes":null,"totalTimeMinutes":null,"category":"","keywords":[],"tools":[],"ingredients":["1 egg"],"instructions":["Bake"]}
+            Done.
+            """.trimIndent()
+
+        val draft = parser.parse(raw).getOrThrow()
+        assertEquals("Tarte {Special}", draft.name)
+        assertEquals("Notes } here", draft.description)
+        assertNull(draft.servings)
+        assertNull(draft.totalTimeMinutes)
+    }
+
+    @Test
+    fun `fails cleanly on empty recipe or invalid JSON`() {
+        assertTrue(parser.parse("No JSON at all").isFailure)
+        assertTrue(parser.parse("{invalid json").isFailure)
+        assertTrue(
+            parser
+                .parse(
+                    """{"name":"","description":"","servings":null,"prepTimeMinutes":null,"cookTimeMinutes":null,"totalTimeMinutes":null,"category":"","keywords":[],"tools":[],"ingredients":[],"instructions":[]}""",
+                ).isFailure,
+        )
+    }
+}

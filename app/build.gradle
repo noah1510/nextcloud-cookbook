@@ -15,6 +15,10 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+def llamaCppDirPath = project.findProperty("llamaCppDir")?.toString()
+        ?: rootProject.file("third_party/llama.cpp").absolutePath
+def llamaCppAvailable = new File(llamaCppDirPath, "CMakeLists.txt").exists()
+
 android {
     compileSdk 36
     if (keystoreProperties.containsKey('storeFile')) {
@@ -44,6 +48,34 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary true
+        }
+        buildConfigField "boolean", "VLM_NATIVE_ENABLED", llamaCppAvailable.toString()
+
+        if (llamaCppAvailable) {
+            def configuredAbis = (project.findProperty("vlmAbiFilters")?.toString() ?: "arm64-v8a,x86_64")
+                    .split(",")
+                    .collect { it.trim() }
+                    .findAll { !it.isEmpty() }
+            ndk {
+                abiFilters(*configuredAbis)
+            }
+            externalNativeBuild {
+                cmake {
+                    cppFlags "-std=c++17 -O3"
+                    arguments "-DANDROID_STL=c++_shared",
+                            "-DLLAMA_CPP_DIR=${llamaCppDirPath}"
+                }
+            }
+        }
+    }
+
+    if (llamaCppAvailable) {
+        ndkVersion "27.2.12479018"
+        externalNativeBuild {
+            cmake {
+                path file("src/main/cpp/CMakeLists.txt")
+                version "3.22.1"
+            }
         }
     }
 

@@ -1,0 +1,321 @@
+package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.scan
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.ScannedRecipeDraftStore
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmImagePreprocessor
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.VlmRecipeExtractor
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+sealed interface ScanRecipeStep {
+    data object ModelRequired : ScanRecipeStep
+
+    data object SelectImage : ScanRecipeStep
+
+    data class CropImage(
+        val imageUri: Uri,
+        val previewBitmap: Bitmap?,
+        val cropRect: CropRect = CropRect.FULL,
+        val rotationDegrees: Int = 0,
+    ) : ScanRecipeStep
+
+    data class Extracting(
+        val imageUri: Uri,
+        val cropRect: CropRect,
+        val rotationDegrees: Int,
+        val progress: VlmInferenceProgress,
+    ) : ScanRecipeStep
+
+    data class Extracted(
+        val draftId: String,
+    ) : ScanRecipeStep
+
+    data class Error(
+        val message: String,
+        val imageUri: Uri? = null,
+        val cropRect: CropRect = CropRect.FULL,
+        val rotationDegrees: Int = 0,
+    ) : ScanRecipeStep
+}
+
+data class ScanRecipeUiState(
+    val step: ScanRecipeStep = ScanRecipeStep.ModelRequired,
+    val activeModel: VlmModelSpec = VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0,
+    val modelStates: Map<String, VlmModelDownloadState> = emptyMap(),
+    val deviceCapability: DeviceCapabilityInfo? = null,
+)
+
+@HiltViewModel
+class ScanRecipeViewModel
+    @Inject
+    constructor(
+        private val modelRepository: VlmModelRepository,
+        private val imagePreprocessor: VlmImagePreprocessor,
+        private val recipeExtractor: VlmRecipeExtractor,
+        private val draftStore: ScannedRecipeDraftStore,
+    ) : ViewModel() {
+        private val _uiState =
+            MutableStateFlow(
+                ScanRecipeUiState(
+                    deviceCapability = modelRepository.getDeviceCapabilityInfo(),
+                ),
+            )
+        val uiState: StateFlow<ScanRecipeUiState> = _uiState.asStateFlow()
+
+        private var extractionJob: Job? = null
+
+        init {
+            modelRepository.refreshInstalledStates()
+            combine(
+                modelRepository.selectedModelIdFlow,
+                modelRepository.modelStates,
+            ) { selectedId, states ->
+                val activeModel = resolveActiveModel(selectedId, states)
+                val isAnyModelReady = states.values.any { it is VlmModelDownloadState.Installed }
+                Triple(activeModel, states, isAnyModelReady)
+            }.onEach { (activeModel, states, isAnyModelReady) ->
+                _uiState.update { current ->
+                    val nextStep =
+                        when {
+                            !isAnyModelReady && current.step is ScanRecipeStep.SelectImage -> ScanRecipeStep.ModelRequired
+                            isAnyModelReady && current.step is ScanRecipeStep.ModelRequired -> ScanRecipeStep.SelectImage
+                            else -> current.step
+                        }
+                    current.copy(
+                        step = nextStep,
+                        activeModel = activeModel,
+                        modelStates = states,
+                        deviceCapability = modelRepository.getDeviceCapabilityInfo(),
+                    )
+                }
+            }.launchIn(viewModelScope)
+        }
+
+        fun downloadModel(modelId: String) {
+            modelRepository.startDownload(modelId)
+        }
+
+        fun cancelDownload(modelId: String) {
+            modelRepository.cancelDownload(modelId)
+        }
+
+        fun selectModel(modelId: String) {
+            viewModelScope.launch {
+                modelRepository.selectModel(modelId)
+            }
+        }
+
+        fun onImageSelected(uri: Uri) {
+            _uiState.update {
+                it.copy(
+                    step =
+                        ScanRecipeStep.CropImage(
+                            imageUri = uri,
+                            previewBitmap = null,
+                            cropRect = CropRect.FULL,
+                            rotationDegrees = 0,
+                        ),
+                )
+            }
+            loadPreviewBitmap(uri = uri, rotationDegrees = 0)
+        }
+
+        fun updateCropRect(cropRect: CropRect) {
+            _uiState.update { current ->
+                val step = current.step as? ScanRecipeStep.CropImage ?: return@update current
+                current.copy(step = step.copy(cropRect = cropRect.normalized()))
+            }
+        }
+
+        fun resetCrop() {
+            updateCropRect(CropRect.FULL)
+        }
+
+        fun rotateImageClockwise() {
+            val step = _uiState.value.step as? ScanRecipeStep.CropImage ?: return
+            val nextRotation = (step.rotationDegrees + 90) % 360
+            _uiState.update {
+                it.copy(
+                    step =
+                        step.copy(
+                            rotationDegrees = nextRotation,
+                            cropRect = CropRect.FULL,
+                        ),
+                )
+            }
+            loadPreviewBitmap(uri = step.imageUri, rotationDegrees = nextRotation)
+        }
+
+        fun backToImageSelection() {
+            cancelExtraction()
+            _uiState.update { current ->
+                val hasInstalled = current.modelStates.values.any { it is VlmModelDownloadState.Installed }
+                current.copy(
+                    step = if (hasInstalled) ScanRecipeStep.SelectImage else ScanRecipeStep.ModelRequired,
+                )
+            }
+        }
+
+        fun startExtraction() {
+            val current = _uiState.value
+            val (imageUri, cropRect, rotationDegrees) =
+                when (val step = current.step) {
+                    is ScanRecipeStep.CropImage -> Triple(step.imageUri, step.cropRect, step.rotationDegrees)
+                    is ScanRecipeStep.Error -> {
+                        val uri = step.imageUri ?: return
+                        Triple(uri, step.cropRect, step.rotationDegrees)
+                    }
+                    else -> return
+                }
+
+            val activeModel = current.activeModel
+            extractionJob?.cancel()
+            extractionJob =
+                viewModelScope.launch {
+                    _uiState.update {
+                        it.copy(
+                            step =
+                                ScanRecipeStep.Extracting(
+                                    imageUri = imageUri,
+                                    cropRect = cropRect,
+                                    rotationDegrees = rotationDegrees,
+                                    progress = VlmInferenceProgress.PreparingImage,
+                                ),
+                        )
+                    }
+
+                    try {
+                        val result =
+                            recipeExtractor.extractRecipe(
+                                imageUri = imageUri,
+                                cropRect = cropRect,
+                                rotationDegrees = rotationDegrees,
+                                modelSpec = activeModel,
+                                onProgress = { progress ->
+                                    _uiState.update { state ->
+                                        val extracting = state.step as? ScanRecipeStep.Extracting ?: return@update state
+                                        state.copy(step = extracting.copy(progress = progress))
+                                    }
+                                },
+                            )
+
+                        result
+                            .onSuccess { draft ->
+                                val draftId = draftStore.put(draft)
+                                _uiState.update { it.copy(step = ScanRecipeStep.Extracted(draftId)) }
+                            }.onFailure { throwable ->
+                                _uiState.update {
+                                    it.copy(
+                                        step =
+                                            ScanRecipeStep.Error(
+                                                message = throwable.message ?: "Recipe extraction failed.",
+                                                imageUri = imageUri,
+                                                cropRect = cropRect,
+                                                rotationDegrees = rotationDegrees,
+                                            ),
+                                    )
+                                }
+                            }
+                    } catch (e: CancellationException) {
+                        _uiState.update {
+                            it.copy(
+                                step =
+                                    ScanRecipeStep.CropImage(
+                                        imageUri = imageUri,
+                                        previewBitmap = null,
+                                        cropRect = cropRect,
+                                        rotationDegrees = rotationDegrees,
+                                    ),
+                            )
+                        }
+                        loadPreviewBitmap(imageUri, rotationDegrees)
+                        throw e
+                    }
+                }
+        }
+
+        fun cancelExtraction() {
+            recipeExtractor.cancelExtraction()
+            extractionJob?.cancel()
+            extractionJob = null
+        }
+
+        fun backToCropFromError() {
+            val errorStep = _uiState.value.step as? ScanRecipeStep.Error ?: return
+            val uri = errorStep.imageUri
+            if (uri == null) {
+                backToImageSelection()
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    step =
+                        ScanRecipeStep.CropImage(
+                            imageUri = uri,
+                            previewBitmap = null,
+                            cropRect = errorStep.cropRect,
+                            rotationDegrees = errorStep.rotationDegrees,
+                        ),
+                )
+            }
+            loadPreviewBitmap(uri, errorStep.rotationDegrees)
+        }
+
+        fun onErrorMessage(message: String) {
+            _uiState.update { it.copy(step = ScanRecipeStep.Error(message = message)) }
+        }
+
+        private fun loadPreviewBitmap(
+            uri: Uri,
+            rotationDegrees: Int,
+        ) {
+            viewModelScope.launch {
+                val bitmap = imagePreprocessor.loadPreviewBitmap(uri = uri, userRotationDegrees = rotationDegrees)
+                _uiState.update { current ->
+                    val cropStep = current.step as? ScanRecipeStep.CropImage ?: return@update current
+                    if (cropStep.imageUri != uri || cropStep.rotationDegrees != rotationDegrees) {
+                        return@update current
+                    }
+                    current.copy(step = cropStep.copy(previewBitmap = bitmap))
+                }
+            }
+        }
+
+        private fun resolveActiveModel(
+            selectedId: String,
+            states: Map<String, VlmModelDownloadState>,
+        ): VlmModelSpec {
+            val selected = VlmModelCatalog.findById(selectedId)
+            if (states[selected.id] is VlmModelDownloadState.Installed) {
+                return selected
+            }
+            val firstInstalled =
+                VlmModelCatalog.allModels.firstOrNull { states[it.id] is VlmModelDownloadState.Installed }
+            return firstInstalled ?: selected
+        }
+
+        override fun onCleared() {
+            super.onCleared()
+            recipeExtractor.cancelExtraction()
+        }
+    }

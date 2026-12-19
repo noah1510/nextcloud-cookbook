@@ -95,6 +95,10 @@ class PreferencesManager
             val ALLOW_SELF_SIGNED_CERTIFICATES = booleanPreferencesKey("allow_self_signed_certificates")
             val IS_SHOW_INGREDIENT_SYNTAX_INDICATOR = booleanPreferencesKey("is_show_ingredient_syntax_indicator")
             val SELECTED_VLM_MODEL_ID = stringPreferencesKey("selected_vlm_model_id")
+            val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
+            val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+            val OPENAI_MODEL_ID = stringPreferencesKey("openai_model_id")
+            val USE_OPENAI_COMPATIBLE = booleanPreferencesKey("use_openai_compatible")
         }
 
         val preferencesFlow =
@@ -124,6 +128,10 @@ class PreferencesManager
                         preferences[PreferencesKeys.ALLOW_SELF_SIGNED_CERTIFICATES] ?: ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
                     val selectedVlmModelId =
                         preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] ?: DEFAULT_VLM_MODEL_ID
+                    val openAiBaseUrl = preferences[PreferencesKeys.OPENAI_BASE_URL] ?: ""
+                    val openAiApiKey = preferences[PreferencesKeys.OPENAI_API_KEY] ?: ""
+                    val openAiModelId = preferences[PreferencesKeys.OPENAI_MODEL_ID] ?: ""
+                    val useOpenAiCompatible = preferences[PreferencesKeys.USE_OPENAI_COMPATIBLE] ?: false
 
                     de.lukasneugebauer.nextcloudcookbook.core.domain.model.Preferences(
                         isShowIngredientSyntaxIndicator = isShowIngredientSyntaxIndicator,
@@ -148,6 +156,10 @@ class PreferencesManager
                         allowSelfSignedCertificates = allowSelfSignedCertificates,
                         recipeImageUploadFolder = recipeImageUploadFolder,
                         selectedVlmModelId = selectedVlmModelId,
+                        openAiBaseUrl = openAiBaseUrl,
+                        openAiApiKey = openAiApiKey,
+                        openAiModelId = openAiModelId,
+                        useOpenAiCompatible = useOpenAiCompatible,
                     )
                 }
 
@@ -191,6 +203,21 @@ class PreferencesManager
         suspend fun updateSelectedVlmModelId(modelId: String) =
             context.dataStore54.edit { preferences ->
                 preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] = modelId
+            }
+
+        suspend fun updateOpenAiCompatibleSettings(
+            baseUrl: String,
+            apiKey: String,
+            modelId: String,
+        ) = context.dataStore54.edit { preferences ->
+            preferences[PreferencesKeys.OPENAI_BASE_URL] = baseUrl
+            preferences[PreferencesKeys.OPENAI_API_KEY] = apiKey
+            preferences[PreferencesKeys.OPENAI_MODEL_ID] = modelId
+        }
+
+        suspend fun updateUseOpenAiCompatible(useOpenAiCompatible: Boolean) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.USE_OPENAI_COMPATIBLE] = useOpenAiCompatible
             }
 
         suspend fun clearPreferences() {

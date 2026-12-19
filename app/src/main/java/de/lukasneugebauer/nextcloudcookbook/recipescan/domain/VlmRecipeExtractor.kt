@@ -4,7 +4,7 @@ import android.net.Uri
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.ScannedRecipeDraft
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
-import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSelection
 
 interface VlmRecipeExtractor {
     fun isNativeRuntimeAvailable(): Boolean
@@ -13,7 +13,7 @@ interface VlmRecipeExtractor {
         imageUri: Uri,
         cropRect: CropRect,
         rotationDegrees: Int,
-        modelSpec: VlmModelSpec,
+        selection: VlmModelSelection,
         onProgress: (VlmInferenceProgress) -> Unit,
     ): Result<ScannedRecipeDraft>
 

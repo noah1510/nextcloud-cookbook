@@ -14,6 +14,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -28,6 +29,12 @@ data class PreparedVlmImage(
     val width: Int,
     val height: Int,
     val rgbBytes: ByteArray,
+)
+
+data class PreparedRemoteVlmImage(
+    val width: Int,
+    val height: Int,
+    val jpegBytes: ByteArray,
 )
 
 /**
@@ -133,6 +140,82 @@ class VlmImagePreprocessor
                         width = finalBitmap.width,
                         height = finalBitmap.height,
                         rgbBytes = extractRgb24Bytes(finalBitmap),
+                    )
+                } finally {
+                    if (argbBitmap != null &&
+                        argbBitmap !== resizedBitmap &&
+                        argbBitmap !== croppedBitmap &&
+                        argbBitmap !== orientedBitmap
+                    ) {
+                        argbBitmap?.recycle()
+                    }
+                    if (resizedBitmap != null && resizedBitmap !== croppedBitmap && resizedBitmap !== orientedBitmap) {
+                        resizedBitmap?.recycle()
+                    }
+                    if (croppedBitmap != null && croppedBitmap !== orientedBitmap) {
+                        croppedBitmap?.recycle()
+                    }
+                    orientedBitmap.recycle()
+                }
+            }
+
+        suspend fun prepareImageForUpload(
+            uri: Uri,
+            cropRect: CropRect,
+            userRotationDegrees: Int,
+            maxDimension: Int = DEFAULT_REMOTE_MAX_DIMENSION,
+            jpegQuality: Int = DEFAULT_REMOTE_JPEG_QUALITY,
+        ): PreparedRemoteVlmImage =
+            withContext(Dispatchers.IO) {
+                val orientedBitmap =
+                    loadOrientedBitmapOrThrow(
+                        uri = uri,
+                        maxDecodeDimension = max(maxDimension * 2, DEFAULT_MAX_DECODE_DIMENSION),
+                        extraRotationDegrees = userRotationDegrees,
+                    )
+
+                var croppedBitmap: Bitmap? = null
+                var resizedBitmap: Bitmap? = null
+                var argbBitmap: Bitmap? = null
+                try {
+                    val cropSource =
+                        if (cropRect.isFullImage()) {
+                            orientedBitmap
+                        } else {
+                            val bounds = cropRect.toPixelBounds(orientedBitmap.width, orientedBitmap.height)
+                            Bitmap
+                                .createBitmap(
+                                    orientedBitmap,
+                                    bounds.x,
+                                    bounds.y,
+                                    bounds.width,
+                                    bounds.height,
+                                ).also { croppedBitmap = it }
+                        }
+
+                    val scaledBitmap =
+                        scaleToMaxDimension(cropSource, maxDimension).also {
+                            if (it !== cropSource) {
+                                resizedBitmap = it
+                            }
+                        }
+
+                    val finalBitmap =
+                        ensureArgb8888(scaledBitmap).also {
+                            if (it !== scaledBitmap) {
+                                argbBitmap = it
+                            }
+                        }
+
+                    val output = ByteArrayOutputStream()
+                    if (!finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, output)) {
+                        throw IOException("Failed to encode recipe photo as JPEG.")
+                    }
+
+                    PreparedRemoteVlmImage(
+                        width = finalBitmap.width,
+                        height = finalBitmap.height,
+                        jpegBytes = output.toByteArray(),
                     )
                 } finally {
                     if (argbBitmap != null &&
@@ -334,6 +417,8 @@ class VlmImagePreprocessor
             private const val COPY_BUFFER_SIZE = 32 * 1024
             private const val DEFAULT_MAX_DECODE_DIMENSION = 2048
             private const val PREVIEW_MAX_DIMENSION = 1400
+            internal const val DEFAULT_REMOTE_MAX_DIMENSION = 1536
+            internal const val DEFAULT_REMOTE_JPEG_QUALITY = 85
 
             internal fun calculateInSampleSize(
                 width: Int,

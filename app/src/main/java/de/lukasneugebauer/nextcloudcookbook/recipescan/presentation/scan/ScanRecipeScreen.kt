@@ -72,6 +72,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabi
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSelection
 import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.components.RecipeCropOverlay
 import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings.DeviceReadinessCard
 import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings.VlmModelCard
@@ -175,13 +176,16 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
                     onDownloadModel = viewModel::downloadModel,
                     onCancelDownload = viewModel::cancelDownload,
                     onSelectModel = viewModel::selectModel,
+                    onUseOpenAi = viewModel::useOpenAiCompatible,
+                    onOpenAiSettings = { navigator.navigate(VlmModelSettingsScreenDestination) },
                     onOpenLicense = { url -> url.toUri().openInBrowser(context) },
                 )
             }
 
             is ScanRecipeStep.SelectImage -> {
                 SelectImageContent(
-                    activeModelName = uiState.activeModel.displayName,
+                    activeModelName = uiState.activeSelection.displayName,
+                    isLocalModel = uiState.activeSelection.isLocal,
                     capability = uiState.deviceCapability,
                     modifier = contentModifier,
                     onTakePhotoClick = launchCamera,
@@ -193,6 +197,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
             is ScanRecipeStep.CropImage -> {
                 CropImageContent(
                     step = step,
+                    isLocalModel = uiState.activeSelection.isLocal,
                     capability = uiState.deviceCapability,
                     modifier = contentModifier,
                     onCropRectChange = viewModel::updateCropRect,
@@ -206,7 +211,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
             is ScanRecipeStep.Extracting -> {
                 ExtractingContent(
                     progress = step.progress,
-                    activeModelName = uiState.activeModel.displayName,
+                    activeModelName = uiState.activeSelection.displayName,
                     modifier = contentModifier,
                     onCancelClick = viewModel::cancelExtraction,
                 )
@@ -239,6 +244,8 @@ private fun ModelSetupContent(
     onDownloadModel: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onSelectModel: (String) -> Unit,
+    onUseOpenAi: () -> Unit,
+    onOpenAiSettings: () -> Unit,
     onOpenLicense: (String) -> Unit,
 ) {
     Column(
@@ -254,10 +261,78 @@ private fun ModelSetupContent(
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            text = stringResource(id = R.string.recipe_scan_privacy_note),
+            text = stringResource(id = R.string.vlm_settings_privacy_note),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (uiState.isSavedOpenAiConfigured) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors =
+                    CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(dimensionResource(id = R.dimen.padding_m)),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.vlm_settings_openai_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text =
+                            stringResource(
+                                id = R.string.recipe_scan_openai_configured,
+                                uiState.savedOpenAiModelId,
+                            ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(onClick = onUseOpenAi) {
+                            Text(text = stringResource(id = R.string.vlm_settings_openai_use_saved))
+                        }
+                    }
+                }
+            }
+        } else {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors =
+                    CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(dimensionResource(id = R.dimen.padding_m)),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.recipe_scan_model_required_openai_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(id = R.string.recipe_scan_model_required_openai_body),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(onClick = onOpenAiSettings) {
+                            Text(text = stringResource(id = R.string.recipe_scan_model_required_openai_button))
+                        }
+                    }
+                }
+            }
+        }
 
         uiState.deviceCapability?.let { capability ->
             DeviceReadinessCard(capability = capability)
@@ -268,7 +343,9 @@ private fun ModelSetupContent(
             VlmModelCard(
                 spec = spec,
                 state = state,
-                isSelected = uiState.activeModel.id == spec.id,
+                isSelected =
+                    uiState.activeSelection
+                        .let { it is VlmModelSelection.Local && it.spec.id == spec.id },
                 capability = uiState.deviceCapability,
                 onDownloadClick = { onDownloadModel(spec.id) },
                 onCancelClick = { onCancelDownload(spec.id) },
@@ -283,6 +360,7 @@ private fun ModelSetupContent(
 @Composable
 private fun SelectImageContent(
     activeModelName: String,
+    isLocalModel: Boolean,
     capability: DeviceCapabilityInfo?,
     modifier: Modifier,
     onTakePhotoClick: () -> Unit,
@@ -293,7 +371,7 @@ private fun SelectImageContent(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(dimensionResource(id = R.dimen.padding_m)),
     ) {
-        if (capability != null && !capability.isNativeLibraryAvailable) {
+        if (isLocalModel && capability != null && !capability.isNativeLibraryAvailable) {
             NativeRuntimeMissingBanner()
         }
 
@@ -337,11 +415,28 @@ private fun SelectImageContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(id = R.string.recipe_scan_active_model, activeModelName),
+                        text =
+                            stringResource(
+                                id =
+                                    if (isLocalModel) {
+                                        R.string.recipe_scan_active_model
+                                    } else {
+                                        R.string.recipe_scan_active_model_remote
+                                    },
+                                activeModelName,
+                            ),
                         style = MaterialTheme.typography.labelLarge,
                     )
                     Text(
-                        text = stringResource(id = R.string.recipe_scan_privacy_note),
+                        text =
+                            stringResource(
+                                id =
+                                    if (isLocalModel) {
+                                        R.string.recipe_scan_privacy_note
+                                    } else {
+                                        R.string.recipe_scan_privacy_note_remote
+                                    },
+                            ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -357,6 +452,7 @@ private fun SelectImageContent(
 @Composable
 private fun CropImageContent(
     step: ScanRecipeStep.CropImage,
+    isLocalModel: Boolean,
     capability: DeviceCapabilityInfo?,
     modifier: Modifier,
     onCropRectChange: (de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect) -> Unit,
@@ -369,7 +465,7 @@ private fun CropImageContent(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(dimensionResource(id = R.dimen.padding_m)),
     ) {
-        if (capability != null && !capability.isNativeLibraryAvailable) {
+        if (isLocalModel && capability != null && !capability.isNativeLibraryAvailable) {
             NativeRuntimeMissingBanner()
         }
 
@@ -506,6 +602,9 @@ private fun ExtractingContent(
 
                 is VlmInferenceProgress.EncodingImage ->
                     stringResource(id = R.string.recipe_scan_stage_encoding_image)
+
+                is VlmInferenceProgress.RequestingRemote ->
+                    stringResource(id = R.string.recipe_scan_stage_requesting_remote)
 
                 is VlmInferenceProgress.Generating ->
                     stringResource(id = R.string.recipe_scan_stage_generating, progress.tokensGenerated)

@@ -11,10 +11,11 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.VlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
-import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,9 +64,20 @@ sealed interface ScanRecipeStep {
 
 data class ScanRecipeUiState(
     val step: ScanRecipeStep = ScanRecipeStep.ModelRequired,
-    val activeModel: VlmModelSpec = VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0,
+    val activeSelection: VlmModelSelection = VlmModelSelection.Local(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0),
+    val isActiveModelReady: Boolean = false,
     val modelStates: Map<String, VlmModelDownloadState> = emptyMap(),
     val deviceCapability: DeviceCapabilityInfo? = null,
+    val isSavedOpenAiConfigured: Boolean = false,
+    val savedOpenAiModelId: String = "",
+)
+
+private data class ScanModelSnapshot(
+    val activeSelection: VlmModelSelection,
+    val isReady: Boolean,
+    val modelStates: Map<String, VlmModelDownloadState>,
+    val isSavedOpenAiConfigured: Boolean,
+    val savedOpenAiModelId: String,
 )
 
 @HiltViewModel
@@ -93,23 +105,39 @@ class ScanRecipeViewModel
             combine(
                 modelRepository.selectedModelIdFlow,
                 modelRepository.modelStates,
-            ) { selectedId, states ->
-                val activeModel = resolveActiveModel(selectedId, states)
-                val isAnyModelReady = states.values.any { it is VlmModelDownloadState.Installed }
-                Triple(activeModel, states, isAnyModelReady)
-            }.onEach { (activeModel, states, isAnyModelReady) ->
+                modelRepository.useOpenAiCompatibleFlow,
+                modelRepository.openAiConfigFlow,
+            ) { selectedId, states, useOpenAi, openAiConfig ->
+                val (activeSelection, isReady) =
+                    resolveActiveSelection(
+                        selectedId = selectedId,
+                        states = states,
+                        useOpenAiCompatible = useOpenAi,
+                        openAiConfig = openAiConfig,
+                    )
+                ScanModelSnapshot(
+                    activeSelection = activeSelection,
+                    isReady = isReady,
+                    modelStates = states,
+                    isSavedOpenAiConfigured = openAiConfig.isConfigured,
+                    savedOpenAiModelId = openAiConfig.modelId,
+                )
+            }.onEach { snapshot ->
                 _uiState.update { current ->
                     val nextStep =
                         when {
-                            !isAnyModelReady && current.step is ScanRecipeStep.SelectImage -> ScanRecipeStep.ModelRequired
-                            isAnyModelReady && current.step is ScanRecipeStep.ModelRequired -> ScanRecipeStep.SelectImage
+                            !snapshot.isReady && current.step is ScanRecipeStep.SelectImage -> ScanRecipeStep.ModelRequired
+                            snapshot.isReady && current.step is ScanRecipeStep.ModelRequired -> ScanRecipeStep.SelectImage
                             else -> current.step
                         }
                     current.copy(
                         step = nextStep,
-                        activeModel = activeModel,
-                        modelStates = states,
+                        activeSelection = snapshot.activeSelection,
+                        isActiveModelReady = snapshot.isReady,
+                        modelStates = snapshot.modelStates,
                         deviceCapability = modelRepository.getDeviceCapabilityInfo(),
+                        isSavedOpenAiConfigured = snapshot.isSavedOpenAiConfigured,
+                        savedOpenAiModelId = snapshot.savedOpenAiModelId,
                     )
                 }
             }.launchIn(viewModelScope)
@@ -126,6 +154,12 @@ class ScanRecipeViewModel
         fun selectModel(modelId: String) {
             viewModelScope.launch {
                 modelRepository.selectModel(modelId)
+            }
+        }
+
+        fun useOpenAiCompatible() {
+            viewModelScope.launch {
+                modelRepository.activateOpenAiCompatible()
             }
         }
 
@@ -220,9 +254,8 @@ class ScanRecipeViewModel
             previewJob?.cancel()
             cancelExtraction()
             _uiState.update { current ->
-                val hasInstalled = current.modelStates.values.any { it is VlmModelDownloadState.Installed }
                 current.copy(
-                    step = if (hasInstalled) ScanRecipeStep.SelectImage else ScanRecipeStep.ModelRequired,
+                    step = if (current.isActiveModelReady) ScanRecipeStep.SelectImage else ScanRecipeStep.ModelRequired,
                 )
             }
         }
@@ -244,7 +277,7 @@ class ScanRecipeViewModel
                     else -> return
                 }
 
-            val activeModel = current.activeModel
+            val activeSelection = current.activeSelection
             extractionJob?.cancel()
             extractionJob =
                 viewModelScope.launch {
@@ -266,7 +299,7 @@ class ScanRecipeViewModel
                                 imageUri = imageUri,
                                 cropRect = cropRect,
                                 rotationDegrees = rotationDegrees,
-                                modelSpec = activeModel,
+                                selection = activeSelection,
                                 onProgress = { progress ->
                                     _uiState.update { state ->
                                         val extracting = state.step as? ScanRecipeStep.Extracting ?: return@update state
@@ -390,17 +423,26 @@ class ScanRecipeViewModel
                 }
         }
 
-        private fun resolveActiveModel(
+        private fun resolveActiveSelection(
             selectedId: String,
             states: Map<String, VlmModelDownloadState>,
-        ): VlmModelSpec {
+            useOpenAiCompatible: Boolean,
+            openAiConfig: OpenAiCompatibleConfig,
+        ): Pair<VlmModelSelection, Boolean> {
+            if (useOpenAiCompatible && openAiConfig.isConfigured) {
+                return VlmModelSelection.OpenAiCompatible(openAiConfig) to true
+            }
             val selected = VlmModelCatalog.findById(selectedId)
             if (states[selected.id] is VlmModelDownloadState.Installed) {
-                return selected
+                return VlmModelSelection.Local(selected) to true
             }
             val firstInstalled =
                 VlmModelCatalog.allModels.firstOrNull { states[it.id] is VlmModelDownloadState.Installed }
-            return firstInstalled ?: selected
+            return if (firstInstalled != null) {
+                VlmModelSelection.Local(firstInstalled) to true
+            } else {
+                VlmModelSelection.Local(selected) to false
+            }
         }
 
         override fun onCleared() {

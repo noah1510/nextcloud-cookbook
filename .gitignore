@@ -174,5 +174,6 @@ node_modules/
 # Claude Code (local settings and worktrees)
 .claude/
 
-# Optional native llama.cpp checkout for local VLM inference builds
+# Optional native llama.cpp + Vulkan headers checkouts for local VLM inference builds
 third_party/llama.cpp/
+third_party/vulkan-headers/

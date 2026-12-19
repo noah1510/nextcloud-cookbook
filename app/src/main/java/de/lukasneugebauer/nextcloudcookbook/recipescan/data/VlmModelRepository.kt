@@ -9,6 +9,7 @@ import de.lukasneugebauer.nextcloudcookbook.core.data.PreferencesManager
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.InstalledModelPaths
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelArtifact
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -72,6 +74,18 @@ class VlmModelRepository
 
         val selectedModelIdFlow: Flow<String> =
             preferencesManager.preferencesFlow.map { it.selectedVlmModelId }
+
+        val useOpenAiCompatibleFlow: Flow<Boolean> =
+            preferencesManager.preferencesFlow.map { it.useOpenAiCompatible }
+
+        val openAiConfigFlow: Flow<OpenAiCompatibleConfig> =
+            preferencesManager.preferencesFlow.map { preferences ->
+                OpenAiCompatibleConfig(
+                    baseUrl = preferences.openAiBaseUrl,
+                    apiKey = preferences.openAiApiKey,
+                    modelId = preferences.openAiModelId,
+                )
+            }
 
         init {
             refreshInstalledStates()
@@ -130,6 +144,32 @@ class VlmModelRepository
 
         suspend fun selectModel(modelId: String) {
             preferencesManager.updateSelectedVlmModelId(modelId)
+            preferencesManager.updateUseOpenAiCompatible(false)
+        }
+
+        suspend fun getOpenAiConfig(): OpenAiCompatibleConfig {
+            val preferences = preferencesManager.preferencesFlow.first()
+            return OpenAiCompatibleConfig(
+                baseUrl = preferences.openAiBaseUrl,
+                apiKey = preferences.openAiApiKey,
+                modelId = preferences.openAiModelId,
+            )
+        }
+
+        suspend fun saveOpenAiCompatibleSettings(
+            baseUrl: String,
+            apiKey: String,
+            modelId: String,
+        ) {
+            preferencesManager.updateOpenAiCompatibleSettings(
+                baseUrl = baseUrl.trim(),
+                apiKey = apiKey.trim(),
+                modelId = modelId.trim(),
+            )
+        }
+
+        suspend fun activateOpenAiCompatible() {
+            preferencesManager.updateUseOpenAiCompatible(true)
         }
 
         fun startDownload(modelId: String) {

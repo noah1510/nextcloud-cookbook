@@ -1,0 +1,402 @@
+package de.lukasneugebauer.nextcloudcookbook.recipescan.data
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonGrammar
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class OpenAiCompatibleApiException(
+    message: String,
+    val httpCode: Int? = null,
+) : IOException(message) {
+    constructor(
+        message: String,
+        cause: Throwable,
+    ) : this(message) {
+        initCause(cause)
+    }
+}
+
+/**
+ * Minimal client for arbitrary OpenAI-compatible HTTP endpoints:
+ * - `GET {baseUrl}/models` to discover selectable model IDs
+ * - `POST {baseUrl}/chat/completions` with a base64 image data URL for vision extraction
+ */
+@Singleton
+class OpenAiCompatibleVlmClient
+    @Inject
+    constructor(
+        okHttpClient: OkHttpClient,
+    ) {
+        private val client: OkHttpClient =
+            okHttpClient
+                .newBuilder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(REMOTE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build()
+
+        @Volatile
+        private var activeCall: Call? = null
+
+        suspend fun listModels(config: OpenAiCompatibleConfig): Result<List<String>> =
+            try {
+                if (!config.isValidBaseUrl) {
+                    throw OpenAiCompatibleApiException("Enter a valid http(s) endpoint URL.")
+                }
+                val request =
+                    Request
+                        .Builder()
+                        .url(config.modelsEndpoint)
+                        .get()
+                        .applyAuthorization(config.apiKey)
+                        .header("Accept", "application/json")
+                        .build()
+                val response = execute(request)
+                response.use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw buildHttpException(resp.code, body)
+                    }
+                    Result.success(parseModelIds(body))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+
+        suspend fun extractRecipeJson(
+            config: OpenAiCompatibleConfig,
+            imageBase64: String,
+        ): String {
+            if (!config.isConfigured) {
+                throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
+            }
+
+            var useMaxCompletionTokens = false
+            var includeTemperature = true
+            var retryCount = 0
+            while (true) {
+                val payload =
+                    buildChatRequestJson(
+                        config = config,
+                        imageBase64 = imageBase64,
+                        useMaxCompletionTokens = useMaxCompletionTokens,
+                        includeTemperature = includeTemperature,
+                    )
+                val request =
+                    Request
+                        .Builder()
+                        .url(config.chatCompletionsEndpoint)
+                        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                        .applyAuthorization(config.apiKey)
+                        .header("Accept", "application/json")
+                        .build()
+
+                val response = execute(request)
+                val isSuccessful = response.isSuccessful
+                val code = response.code
+                val body = response.use { it.body?.string().orEmpty() }
+
+                if (isSuccessful) {
+                    return parseChatCompletionContent(body)
+                }
+
+                if (code == 400 && retryCount < 2) {
+                    var adjustedPayload = false
+                    val lowerError = body.lowercase()
+                    if (!useMaxCompletionTokens &&
+                        lowerError.contains("max_tokens") &&
+                        (lowerError.contains("max_completion_tokens") || lowerError.contains("unsupported"))
+                    ) {
+                        useMaxCompletionTokens = true
+                        adjustedPayload = true
+                    }
+                    if (includeTemperature && lowerError.contains("temperature")) {
+                        includeTemperature = false
+                        adjustedPayload = true
+                    }
+                    if (adjustedPayload) {
+                        retryCount++
+                        continue
+                    }
+                }
+
+                throw buildHttpException(code, body)
+            }
+        }
+
+        fun cancelActiveRequest() {
+            activeCall?.cancel()
+            activeCall = null
+        }
+
+        private suspend fun execute(request: Request): Response {
+            val call = client.newCall(request)
+            activeCall = call
+            return suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (activeCall === call) activeCall = null
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(e)
+                            }
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            if (activeCall === call) activeCall = null
+                            if (continuation.isActive) {
+                                continuation.resume(response)
+                            } else {
+                                response.close()
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
+        private fun Request.Builder.applyAuthorization(apiKey: String): Request.Builder {
+            val rawKey = apiKey.trim()
+            val token =
+                if (rawKey.startsWith("Bearer ", ignoreCase = true)) {
+                    rawKey.substring(7).trim()
+                } else {
+                    rawKey
+                }
+            if (token.isNotEmpty()) {
+                header("Authorization", "Bearer $token")
+            }
+            return this
+        }
+
+        private fun buildHttpException(
+            code: Int,
+            body: String,
+        ): OpenAiCompatibleApiException {
+            val detail = extractErrorMessage(body) ?: body.trim().take(MAX_ERROR_BODY_CHARS).takeIf { it.isNotEmpty() }
+            val message =
+                if (detail != null) {
+                    "HTTP $code: $detail"
+                } else {
+                    "HTTP $code from OpenAI-compatible endpoint."
+                }
+            return OpenAiCompatibleApiException(message = message, httpCode = code)
+        }
+
+        companion object {
+            private const val REMOTE_READ_TIMEOUT_SECONDS = 180L
+            private const val DEFAULT_TEMPERATURE = 0.1
+            private const val DEFAULT_MAX_TOKENS = 2048
+            private const val MAX_ERROR_BODY_CHARS = 300
+            private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+            internal fun buildChatRequestJson(
+                config: OpenAiCompatibleConfig,
+                imageBase64: String,
+                useMaxCompletionTokens: Boolean = false,
+                includeTemperature: Boolean = true,
+            ): String {
+                val messages = JsonArray()
+                messages.add(
+                    JsonObject().apply {
+                        addProperty("role", "system")
+                        addProperty("content", RecipeJsonGrammar.SYSTEM_PROMPT)
+                    },
+                )
+
+                val userContent = JsonArray()
+                userContent.add(
+                    JsonObject().apply {
+                        addProperty("type", "text")
+                        addProperty("text", RecipeJsonGrammar.USER_PROMPT)
+                    },
+                )
+                userContent.add(
+                    JsonObject().apply {
+                        addProperty("type", "image_url")
+                        add(
+                            "image_url",
+                            JsonObject().apply {
+                                addProperty("url", "data:image/jpeg;base64,$imageBase64")
+                            },
+                        )
+                    },
+                )
+                messages.add(
+                    JsonObject().apply {
+                        addProperty("role", "user")
+                        add("content", userContent)
+                    },
+                )
+
+                return JsonObject()
+                    .apply {
+                        addProperty("model", config.modelId.trim())
+                        if (includeTemperature) {
+                            addProperty("temperature", DEFAULT_TEMPERATURE)
+                        }
+                        addProperty(
+                            if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens",
+                            DEFAULT_MAX_TOKENS,
+                        )
+                        addProperty("stream", false)
+                        add("messages", messages)
+                    }.toString()
+            }
+
+            internal fun parseModelIds(body: String): List<String> {
+                val parsed =
+                    try {
+                        JsonParser.parseString(body)
+                    } catch (e: Exception) {
+                        throw OpenAiCompatibleApiException("Endpoint returned a non-JSON model list.", e)
+                    }
+                if (parsed == null || parsed.isJsonNull) {
+                    throw OpenAiCompatibleApiException("Endpoint returned an empty model list.")
+                }
+
+                val array =
+                    when {
+                        parsed.isJsonArray -> parsed.asJsonArray
+                        parsed.isJsonObject -> {
+                            val data = parsed.asJsonObject.get("data")
+                            if (data != null && data.isJsonArray) {
+                                data.asJsonArray
+                            } else {
+                                null
+                            }
+                        }
+                        else -> null
+                    } ?: throw OpenAiCompatibleApiException(
+                        extractErrorMessage(body) ?: "Endpoint did not return a model list.",
+                    )
+
+                return array
+                    .mapNotNull { element -> parseModelId(element) }
+                    .distinct()
+                    .sorted()
+            }
+
+            private fun parseModelId(element: JsonElement?): String? {
+                if (element == null || element.isJsonNull) return null
+                if (element.isJsonPrimitive) {
+                    return element.asString.takeIf { it.isNotBlank() }
+                }
+                if (element.isJsonObject) {
+                    val obj = element.asJsonObject
+                    val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+                    if (!id.isNullOrBlank()) return id
+                    val name = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString
+                    if (!name.isNullOrBlank()) return name
+                }
+                return null
+            }
+
+            internal fun parseChatCompletionContent(body: String): String {
+                val parsed =
+                    try {
+                        JsonParser.parseString(body)
+                    } catch (e: Exception) {
+                        throw OpenAiCompatibleApiException("API returned a non-JSON response.", e)
+                    }
+                if (parsed != null && parsed.isJsonObject) {
+                    val root = parsed.asJsonObject
+                    val choices = root.get("choices")
+                    if (choices != null && choices.isJsonArray) {
+                        val firstChoice = choices.asJsonArray.firstOrNull()
+                        if (firstChoice != null && firstChoice.isJsonObject) {
+                            val message = firstChoice.asJsonObject.get("message")
+                            if (message != null && message.isJsonObject) {
+                                val messageObj = message.asJsonObject
+                                val text = extractContentText(messageObj.get("content"))
+                                if (!text.isNullOrBlank()) return text
+                                val refusal = messageObj.get("refusal")
+                                if (refusal != null && refusal.isJsonPrimitive && refusal.asString.isNotBlank()) {
+                                    throw OpenAiCompatibleApiException("Model refused to extract the recipe: ${refusal.asString}")
+                                }
+                            }
+                        }
+                    }
+                    val errorMessage = extractErrorMessage(body)
+                    if (!errorMessage.isNullOrBlank()) {
+                        throw OpenAiCompatibleApiException(errorMessage)
+                    }
+                }
+                throw OpenAiCompatibleApiException("API response did not contain assistant content.")
+            }
+
+            private fun extractContentText(element: JsonElement?): String? {
+                if (element == null || element.isJsonNull) return null
+                if (element.isJsonPrimitive && element.asJsonPrimitive.isString) {
+                    return element.asString
+                }
+                if (element.isJsonArray) {
+                    return element.asJsonArray
+                        .mapNotNull { part ->
+                            if (part == null || part.isJsonNull) {
+                                null
+                            } else if (part.isJsonPrimitive && part.asJsonPrimitive.isString) {
+                                part.asString
+                            } else if (part.isJsonObject) {
+                                val text = part.asJsonObject.get("text")
+                                if (text != null && text.isJsonPrimitive) text.asString else null
+                            } else {
+                                null
+                            }
+                        }.joinToString("")
+                        .takeIf { it.isNotBlank() }
+                }
+                if (element.isJsonObject) {
+                    val text = element.asJsonObject.get("text")
+                    if (text != null && text.isJsonPrimitive) return text.asString
+                }
+                return null
+            }
+
+            internal fun extractErrorMessage(body: String): String? {
+                val parsed = runCatching { JsonParser.parseString(body) }.getOrNull() ?: return null
+                if (!parsed.isJsonObject) return null
+                val root = parsed.asJsonObject
+                val error = root.get("error")
+                if (error != null && error.isJsonObject) {
+                    val message = error.asJsonObject.get("message")
+                    if (message != null && message.isJsonPrimitive) return message.asString
+                }
+                if (error != null && error.isJsonPrimitive) {
+                    return error.asString
+                }
+                val message = root.get("message")
+                if (message != null && message.isJsonPrimitive) return message.asString
+                val detail = root.get("detail")
+                if (detail != null && detail.isJsonPrimitive) return detail.asString
+                return null
+            }
+        }
+    }

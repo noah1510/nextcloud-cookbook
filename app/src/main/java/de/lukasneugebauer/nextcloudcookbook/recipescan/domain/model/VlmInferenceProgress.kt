@@ -9,6 +9,8 @@ sealed interface VlmInferenceProgress {
 
     data object EncodingImage : VlmInferenceProgress
 
+    data object RequestingRemote : VlmInferenceProgress
+
     data class Generating(
         val tokensGenerated: Int,
         val partialPreview: String,

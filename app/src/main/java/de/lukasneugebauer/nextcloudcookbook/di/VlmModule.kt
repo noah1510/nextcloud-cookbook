@@ -5,7 +5,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
-import de.lukasneugebauer.nextcloudcookbook.recipescan.data.LlamaVlmRecipeExtractor
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.RoutingVlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.VlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeParser
 import javax.inject.Singleton
@@ -15,7 +15,7 @@ import javax.inject.Singleton
 abstract class VlmBindingsModule {
     @Binds
     @Singleton
-    abstract fun bindVlmRecipeExtractor(impl: LlamaVlmRecipeExtractor): VlmRecipeExtractor
+    abstract fun bindVlmRecipeExtractor(impl: RoutingVlmRecipeExtractor): VlmRecipeExtractor
 }
 
 @Module

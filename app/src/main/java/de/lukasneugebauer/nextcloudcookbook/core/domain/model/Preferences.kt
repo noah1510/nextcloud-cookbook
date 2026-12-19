@@ -10,6 +10,10 @@ data class Preferences(
     val allowSelfSignedCertificates: Boolean,
     val recipeImageUploadFolder: String = Constants.DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER,
     val selectedVlmModelId: String = Constants.DEFAULT_VLM_MODEL_ID,
+    val openAiBaseUrl: String = "",
+    val openAiApiKey: String = "",
+    val openAiModelId: String = "",
+    val useOpenAiCompatible: Boolean = false,
 )
 
 val LocalPreferences = compositionLocalOf<Preferences?> { null }

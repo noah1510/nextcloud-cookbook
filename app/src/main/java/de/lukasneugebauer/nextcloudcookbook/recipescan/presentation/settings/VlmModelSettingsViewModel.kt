@@ -3,8 +3,13 @@ package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import de.lukasneugebauer.nextcloudcookbook.R
+import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
+import de.lukasneugebauer.nextcloudcookbook.core.util.asUiText
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmClient
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
@@ -14,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -22,6 +28,23 @@ data class VlmModelSettingsUiState(
     val selectedModelId: String = VlmModelCatalog.DEFAULT_MODEL_ID,
     val modelStates: Map<String, VlmModelDownloadState> = emptyMap(),
     val deviceCapability: DeviceCapabilityInfo? = null,
+    val useOpenAiCompatible: Boolean = false,
+    val savedOpenAiConfig: OpenAiCompatibleConfig = OpenAiCompatibleConfig(),
+    val openAiBaseUrlDraft: String = "",
+    val openAiApiKeyDraft: String = "",
+    val openAiModelIdDraft: String = "",
+    val availableOpenAiModels: List<String> = emptyList(),
+    val isLoadingOpenAiModels: Boolean = false,
+    val openAiModelsError: UiText? = null,
+    val openAiSaveError: UiText? = null,
+    val openAiStatusMessage: UiText? = null,
+)
+
+private data class VlmModelSettingsSnapshot(
+    val selectedModelId: String,
+    val modelStates: Map<String, VlmModelDownloadState>,
+    val useOpenAiCompatible: Boolean,
+    val openAiConfig: OpenAiCompatibleConfig,
 )
 
 @HiltViewModel
@@ -29,6 +52,7 @@ class VlmModelSettingsViewModel
     @Inject
     constructor(
         private val modelRepository: VlmModelRepository,
+        private val openAiClient: OpenAiCompatibleVlmClient,
     ) : ViewModel() {
         private val _uiState =
             MutableStateFlow(
@@ -40,18 +64,39 @@ class VlmModelSettingsViewModel
 
         init {
             modelRepository.refreshInstalledStates()
+            viewModelScope.launch {
+                val config = modelRepository.getOpenAiConfig()
+                _uiState.update { current ->
+                    current.copy(
+                        openAiBaseUrlDraft = config.baseUrl,
+                        openAiApiKeyDraft = config.apiKey,
+                        openAiModelIdDraft = config.modelId,
+                    )
+                }
+            }
             combine(
                 modelRepository.selectedModelIdFlow,
                 modelRepository.modelStates,
-            ) { selectedModelId, states ->
-                VlmModelSettingsUiState(
-                    models = VlmModelCatalog.allModels,
+                modelRepository.useOpenAiCompatibleFlow,
+                modelRepository.openAiConfigFlow,
+            ) { selectedModelId, modelStates, useOpenAiCompatible, openAiConfig ->
+                VlmModelSettingsSnapshot(
                     selectedModelId = selectedModelId,
-                    modelStates = states,
-                    deviceCapability = modelRepository.getDeviceCapabilityInfo(),
+                    modelStates = modelStates,
+                    useOpenAiCompatible = useOpenAiCompatible,
+                    openAiConfig = openAiConfig,
                 )
-            }.onEach { updated ->
-                _uiState.value = updated
+            }.onEach { snapshot ->
+                _uiState.update { current ->
+                    current.copy(
+                        models = VlmModelCatalog.allModels,
+                        selectedModelId = snapshot.selectedModelId,
+                        modelStates = snapshot.modelStates,
+                        deviceCapability = modelRepository.getDeviceCapabilityInfo(),
+                        useOpenAiCompatible = snapshot.useOpenAiCompatible,
+                        savedOpenAiConfig = snapshot.openAiConfig,
+                    )
+                }
             }.launchIn(viewModelScope)
         }
 
@@ -72,10 +117,175 @@ class VlmModelSettingsViewModel
         fun deleteModel(modelId: String) {
             viewModelScope.launch {
                 modelRepository.deleteModel(modelId)
-                _uiState.value =
-                    _uiState.value.copy(
+                _uiState.update {
+                    it.copy(
                         deviceCapability = modelRepository.getDeviceCapabilityInfo(),
                     )
+                }
+            }
+        }
+
+        fun onOpenAiBaseUrlChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    openAiBaseUrlDraft = value,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                    openAiModelsError = null,
+                )
+            }
+        }
+
+        fun onOpenAiApiKeyChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    openAiApiKeyDraft = value,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                    openAiModelsError = null,
+                )
+            }
+        }
+
+        fun onOpenAiModelIdChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    openAiModelIdDraft = value,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                )
+            }
+        }
+
+        fun selectOpenAiModel(modelId: String) {
+            _uiState.update {
+                it.copy(
+                    openAiModelIdDraft = modelId,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                )
+            }
+        }
+
+        fun loadOpenAiModels() {
+            val state = _uiState.value
+            if (state.isLoadingOpenAiModels) return
+            val config =
+                OpenAiCompatibleConfig(
+                    baseUrl = state.openAiBaseUrlDraft,
+                    apiKey = state.openAiApiKeyDraft,
+                    modelId = state.openAiModelIdDraft,
+                )
+            if (!config.isValidBaseUrl) {
+                _uiState.update {
+                    it.copy(
+                        openAiModelsError = UiText.StringResource(R.string.vlm_settings_openai_invalid_url),
+                        availableOpenAiModels = emptyList(),
+                    )
+                }
+                return
+            }
+
+            _uiState.update {
+                it.copy(
+                    isLoadingOpenAiModels = true,
+                    openAiModelsError = null,
+                )
+            }
+            viewModelScope.launch {
+                openAiClient
+                    .listModels(config)
+                    .onSuccess { models ->
+                        _uiState.update { current ->
+                            current.copy(
+                                isLoadingOpenAiModels = false,
+                                availableOpenAiModels = models,
+                                openAiModelsError =
+                                    if (models.isEmpty()) {
+                                        UiText.StringResource(R.string.vlm_settings_openai_no_models)
+                                    } else {
+                                        null
+                                    },
+                            )
+                        }
+                    }.onFailure { error ->
+                        _uiState.update { current ->
+                            current.copy(
+                                isLoadingOpenAiModels = false,
+                                availableOpenAiModels = emptyList(),
+                                openAiModelsError =
+                                    (error.message ?: "Could not load models from the endpoint.").asUiText(),
+                            )
+                        }
+                    }
+            }
+        }
+
+        fun saveAndUseOpenAi() {
+            val state = _uiState.value
+            val baseUrl = state.openAiBaseUrlDraft.trim()
+            val apiKey = state.openAiApiKeyDraft.trim()
+            val modelId = state.openAiModelIdDraft.trim()
+            val config =
+                OpenAiCompatibleConfig(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    modelId = modelId,
+                )
+            val validationError =
+                when {
+                    !config.isValidBaseUrl -> UiText.StringResource(R.string.vlm_settings_openai_invalid_url)
+                    modelId.isBlank() -> UiText.StringResource(R.string.vlm_settings_openai_model_required)
+                    else -> null
+                }
+            if (validationError != null) {
+                _uiState.update {
+                    it.copy(
+                        openAiSaveError = validationError,
+                        openAiStatusMessage = null,
+                    )
+                }
+                return
+            }
+
+            viewModelScope.launch {
+                modelRepository.saveOpenAiCompatibleSettings(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    modelId = modelId,
+                )
+                modelRepository.activateOpenAiCompatible()
+                _uiState.update {
+                    it.copy(
+                        openAiSaveError = null,
+                        openAiStatusMessage = UiText.StringResource(R.string.vlm_settings_openai_saved),
+                    )
+                }
+            }
+        }
+
+        fun useSavedOpenAi() {
+            val saved = _uiState.value.savedOpenAiConfig
+            if (!saved.isConfigured) {
+                _uiState.update {
+                    it.copy(
+                        openAiSaveError = UiText.StringResource(R.string.vlm_settings_openai_not_configured),
+                        openAiStatusMessage = null,
+                    )
+                }
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    openAiBaseUrlDraft = saved.baseUrl,
+                    openAiApiKeyDraft = saved.apiKey,
+                    openAiModelIdDraft = saved.modelId,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                )
+            }
+            viewModelScope.launch {
+                modelRepository.activateOpenAiCompatible()
             }
         }
     }

@@ -2,7 +2,6 @@ package de.lukasneugebauer.nextcloudcookbook.recipescan.data
 
 import android.net.Uri
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
-import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.VlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.ScannedRecipeDraft
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
@@ -33,10 +32,10 @@ class LlamaVlmRecipeExtractor
         private val modelRepository: VlmModelRepository,
         private val imagePreprocessor: VlmImagePreprocessor,
         private val parser: ScannedRecipeParser,
-    ) : VlmRecipeExtractor {
-        override fun isNativeRuntimeAvailable(): Boolean = LlamaMtmdBridge.isNativeLibraryAvailable()
+    ) {
+        fun isNativeRuntimeAvailable(): Boolean = LlamaMtmdBridge.isNativeLibraryAvailable()
 
-        override suspend fun extractRecipe(
+        suspend fun extractRecipe(
             imageUri: Uri,
             cropRect: CropRect,
             rotationDegrees: Int,
@@ -138,7 +137,7 @@ class LlamaVlmRecipeExtractor
                 }
             }
 
-        override fun cancelExtraction() {
+        fun cancelExtraction() {
             LlamaMtmdBridge.cancelInference()
         }
 

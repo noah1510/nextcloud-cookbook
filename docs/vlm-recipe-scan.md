@@ -22,21 +22,34 @@ Both models are downloaded directly from official Liquid AI Hugging Face reposit
 
 > **Model License Note**: Both LFM3-VL-2B and LFM2.5-VL-1.6B are released under the **LFM Open License v1.0**. Because weights are downloaded optionally by the user at runtime and never bundled in the APK, the app binary itself remains MIT-licensed.
 
+## OpenAI-Compatible API (Optional)
+
+In addition to local models, users can configure any OpenAI-compatible Chat Completions endpoint with vision support:
+
+- **Endpoint base URL** (for example `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, or a local server such as `http://192.168.1.10:1234/v1`). Bare host URLs default to `/v1`, and pasted `/models` or `/chat/completions` suffixes are normalized.
+- **API key** (optional for local servers; sent as `Authorization: Bearer <key>`).
+- **Model**: entered manually or loaded from `GET {baseUrl}/models` and selected from a list.
+
+When the OpenAI-compatible API is active in the scanner settings, camera/gallery photos are cropped/rotated/resized and JPEG-encoded locally, then uploaded as a base64 `image_url` data URL to `POST {baseUrl}/chat/completions` with the same extraction prompt. The model response is parsed by the existing resilient `ScannedRecipeParser`. Selecting an on-device model switches back to local inference. Photos are only sent to the configured endpoint when this option is explicitly selected.
+
 ## Architecture Overview
 
 - **Domain (`recipescan/domain/`)**
   - `VlmModelSpec.kt` / `VlmModelCatalog`: Pinned Hugging Face URLs, byte sizes, SHA-256 digests, and Liquid AI recommended sampling parameters.
+  - `OpenAiCompatibleConfig.kt` / `VlmModelSelection.kt`: URL normalization/validation and local vs. OpenAI-compatible model selection.
   - `RecipeJsonGrammar.kt`: Multilingual extraction prompt + `llama.cpp` GBNF grammar enforcing deterministic JSON schema output.
   - `ScannedRecipeParser.kt`: Resilient JSON extractor/normalizer (handles `<think>...</think>`, code fences, ISO-8601 & localized durations like `1 Std. 45 Min.`, serving ranges, and list prefix cleanup).
   - `ScannedRecipeMapper.kt`: Maps `ScannedRecipeDraft` to `RecipeDto` and `DurationComponents` for `RecipeCreateViewModel`.
 - **Data (`recipescan/data/`)**
-  - `VlmModelRepository.kt`: Resumable OkHttp streaming downloads, SHA-256 verification, `StatFs` storage checks, `ActivityManager` RAM checks, model selection & deletion.
+  - `OpenAiCompatibleVlmClient.kt`: OkHttp + Gson client for `GET /models` and vision `POST /chat/completions` with cancelable async calls and OpenAI error extraction.
+  - `OpenAiVlmRecipeExtractor.kt` / `RoutingVlmRecipeExtractor.kt`: Routes extraction to local llama.cpp or the configured remote endpoint.
+  - `VlmModelRepository.kt`: Resumable OkHttp streaming downloads, SHA-256 verification, `StatFs` storage checks, `ActivityManager` RAM checks, model selection, deletion, and OpenAI-compatible preference storage.
   - `VlmImagePreprocessor.kt`: EXIF orientation fix, optional 90° rotation and normalized crop, aspect-preserving downscaling (max 1024 px longest side), and RGB24 packing for `mtmd_bitmap_init`.
   - `jni/LlamaMtmdBridge.kt` & `app/src/main/cpp/nc_cookbook_vlm_jni.cpp`: JNI wrapper over `llama.cpp` + `libmtmd` (`mtmd_init_from_file`, `mtmd_tokenize`, `mtmd_helper_eval_chunks`, `llama_sampler_init_grammar`, UTF-8 safe token streaming, and atomic cancellation).
   - `ScannedRecipeDraftStore.kt`: In-memory handoff store avoiding Android Binder size limits when navigating to `RecipeCreateScreen`.
 - **Presentation (`recipescan/presentation/`)**
   - `ScanRecipeScreen.kt`: Entry point in `RecipeListScreen` TopAppBar; guides users through model download (if needed) → camera/gallery capture → optional Compose crop & rotate (`RecipeCropOverlay`) → cancellable background extraction → pre-filled `RecipeCreateScreen`.
-  - `VlmModelSettingsScreen.kt`: Reachable from `SettingsScreen` ("Local AI recipe scanner") for managing downloaded models and viewing device RAM/storage/runtime readiness.
+  - `VlmModelSettingsScreen.kt`: Reachable from `SettingsScreen` ("AI recipe scanner") for managing downloaded models, device readiness, and the OpenAI-compatible endpoint URL, API key, and model picker.
 
 ## Building with Native `llama.cpp` (`libmtmd`) Support
 

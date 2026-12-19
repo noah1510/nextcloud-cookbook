@@ -1,6 +1,7 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
 
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,23 +9,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -34,12 +44,19 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -47,6 +64,7 @@ import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import de.lukasneugebauer.nextcloudcookbook.R
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.MainGraph
+import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.DefaultOutlinedTextField
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.HideBottomNavigation
 import de.lukasneugebauer.nextcloudcookbook.core.util.openInBrowser
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
@@ -89,7 +107,7 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(dimensionResource(id = R.dimen.padding_m)),
         ) {
             Text(
-                text = stringResource(id = R.string.recipe_scan_privacy_note),
+                text = stringResource(id = R.string.vlm_settings_privacy_note),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -97,6 +115,17 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
             uiState.deviceCapability?.let { capability ->
                 DeviceReadinessCard(capability = capability)
             }
+
+            OpenAiCompatibleSettingsCard(
+                uiState = uiState,
+                onBaseUrlChange = viewModel::onOpenAiBaseUrlChange,
+                onApiKeyChange = viewModel::onOpenAiApiKeyChange,
+                onModelIdChange = viewModel::onOpenAiModelIdChange,
+                onLoadModelsClick = viewModel::loadOpenAiModels,
+                onSelectModel = viewModel::selectOpenAiModel,
+                onSaveAndUseClick = viewModel::saveAndUseOpenAi,
+                onUseSavedClick = viewModel::useSavedOpenAi,
+            )
 
             Text(
                 text = stringResource(id = R.string.vlm_settings_models_section),
@@ -108,7 +137,7 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 VlmModelCard(
                     spec = spec,
                     state = state,
-                    isSelected = uiState.selectedModelId == spec.id,
+                    isSelected = !uiState.useOpenAiCompatible && uiState.selectedModelId == spec.id,
                     capability = uiState.deviceCapability,
                     onDownloadClick = { viewModel.downloadModel(spec.id) },
                     onCancelClick = { viewModel.cancelDownload(spec.id) },
@@ -118,6 +147,254 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun OpenAiCompatibleSettingsCard(
+    uiState: VlmModelSettingsUiState,
+    onBaseUrlChange: (String) -> Unit,
+    onApiKeyChange: (String) -> Unit,
+    onModelIdChange: (String) -> Unit,
+    onLoadModelsClick: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onSaveAndUseClick: () -> Unit,
+    onUseSavedClick: () -> Unit,
+) {
+    var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
+    var showModelDialog by rememberSaveable { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(dimensionResource(id = R.dimen.padding_m)),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(id = R.string.vlm_settings_openai_section),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (uiState.useOpenAiCompatible && uiState.savedOpenAiConfig.isConfigured) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = stringResource(id = R.string.vlm_settings_openai_active),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = stringResource(id = R.string.vlm_settings_openai_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            DefaultOutlinedTextField(
+                value = uiState.openAiBaseUrlDraft,
+                onValueChange = onBaseUrlChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(text = stringResource(id = R.string.vlm_settings_openai_base_url_label)) },
+                placeholder = { Text(text = stringResource(id = R.string.vlm_settings_openai_base_url_placeholder)) },
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
+                singleLine = true,
+            )
+            Text(
+                text = stringResource(id = R.string.vlm_settings_openai_base_url_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            DefaultOutlinedTextField(
+                value = uiState.openAiApiKeyDraft,
+                onValueChange = onApiKeyChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(text = stringResource(id = R.string.vlm_settings_openai_api_key_label)) },
+                visualTransformation =
+                    if (apiKeyVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                trailingIcon = {
+                    IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                        Icon(
+                            imageVector =
+                                if (apiKeyVisible) {
+                                    Icons.Filled.Visibility
+                                } else {
+                                    Icons.Filled.VisibilityOff
+                                },
+                            contentDescription =
+                                stringResource(id = R.string.vlm_settings_openai_toggle_key_visibility),
+                        )
+                    }
+                },
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
+                singleLine = true,
+            )
+            Text(
+                text = stringResource(id = R.string.vlm_settings_openai_api_key_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            DefaultOutlinedTextField(
+                value = uiState.openAiModelIdDraft,
+                onValueChange = onModelIdChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(text = stringResource(id = R.string.vlm_settings_openai_model_label)) },
+                placeholder = { Text(text = stringResource(id = R.string.vlm_settings_openai_model_placeholder)) },
+                singleLine = true,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onLoadModelsClick,
+                    enabled = !uiState.isLoadingOpenAiModels,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (uiState.isLoadingOpenAiModels) {
+                        CircularProgressIndicator(
+                            modifier =
+                                Modifier
+                                    .width(18.dp)
+                                    .height(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = stringResource(id = R.string.vlm_settings_openai_loading_models))
+                    } else {
+                        Text(text = stringResource(id = R.string.vlm_settings_openai_load_models))
+                    }
+                }
+                if (uiState.availableOpenAiModels.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showModelDialog = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text =
+                                stringResource(
+                                    id = R.string.vlm_settings_openai_select_model_button,
+                                    uiState.availableOpenAiModels.size,
+                                ),
+                        )
+                    }
+                }
+            }
+
+            uiState.openAiModelsError?.let { error ->
+                Text(
+                    text = error.asString(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            if (uiState.savedOpenAiConfig.isConfigured) {
+                Text(
+                    text =
+                        stringResource(
+                            id = R.string.vlm_settings_openai_saved_summary,
+                            uiState.savedOpenAiConfig.normalizedBaseUrl,
+                            uiState.savedOpenAiConfig.modelId,
+                        ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            uiState.openAiSaveError?.let { error ->
+                Text(
+                    text = error.asString(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            uiState.openAiStatusMessage?.let { message ->
+                Text(
+                    text = message.asString(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onSaveAndUseClick,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(text = stringResource(id = R.string.vlm_settings_openai_save_and_use))
+                }
+                if (uiState.savedOpenAiConfig.isConfigured && !uiState.useOpenAiCompatible) {
+                    OutlinedButton(
+                        onClick = onUseSavedClick,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = stringResource(id = R.string.vlm_settings_openai_use_saved))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showModelDialog) {
+        AlertDialog(
+            onDismissRequest = { showModelDialog = false },
+            title = { Text(text = stringResource(id = R.string.vlm_settings_openai_select_model_title)) },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(items = uiState.availableOpenAiModels) { modelId ->
+                        ListItem(
+                            headlineContent = { Text(text = modelId) },
+                            modifier =
+                                Modifier.clickable {
+                                    onSelectModel(modelId)
+                                    showModelDialog = false
+                                },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showModelDialog = false }) {
+                    Text(text = stringResource(id = R.string.common_close))
+                }
+            },
+        )
     }
 }
 

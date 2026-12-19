@@ -18,6 +18,8 @@ if (keystorePropertiesFile.exists()) {
 def llamaCppDirPath = project.findProperty("llamaCppDir")?.toString()
         ?: rootProject.file("third_party/llama.cpp").absolutePath
 def llamaCppAvailable = new File(llamaCppDirPath, "CMakeLists.txt").exists()
+def vulkanHeadersDirPath = project.findProperty("vulkanHeadersDir")?.toString()
+        ?: rootProject.file("third_party/vulkan-headers").absolutePath
 
 android {
     compileSdk 36
@@ -63,7 +65,8 @@ android {
                 cmake {
                     cppFlags "-std=c++17 -O3"
                     arguments "-DANDROID_STL=c++_shared",
-                            "-DLLAMA_CPP_DIR=${llamaCppDirPath}"
+                            "-DLLAMA_CPP_DIR=${llamaCppDirPath}",
+                            "-DVULKAN_HEADERS_DIR=${vulkanHeadersDirPath}"
                 }
             }
         }

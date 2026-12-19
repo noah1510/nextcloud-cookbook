@@ -86,6 +86,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val imageProcessingFailedMessage = stringResource(id = R.string.error_image_processing_failed)
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     HideBottomNavigation()
@@ -114,7 +115,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
                 pendingCameraUriString = uri.toString()
                 takePictureLauncher.launch(uri)
             }.onFailure {
-                viewModel.onErrorMessage(context.getString(R.string.error_image_processing_failed))
+                viewModel.onErrorMessage(imageProcessingFailedMessage)
             }
     }
 

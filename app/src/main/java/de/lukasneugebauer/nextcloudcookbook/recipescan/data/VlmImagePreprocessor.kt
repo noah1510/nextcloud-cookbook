@@ -1,6 +1,5 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.data
 
-import android.annotation.RequiresApi
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,6 +9,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.annotation.RequiresApi
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import kotlinx.coroutines.Dispatchers

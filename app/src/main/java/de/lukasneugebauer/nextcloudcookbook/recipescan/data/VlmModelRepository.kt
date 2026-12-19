@@ -126,8 +126,7 @@ class VlmModelRepository
             }
         }
 
-        fun getAnyInstalledModel(): InstalledModelPaths? =
-            VlmModelCatalog.allModels.firstNotNullOfOrNull { getInstalledModelPaths(it.id) }
+        fun getAnyInstalledModel(): InstalledModelPaths? = VlmModelCatalog.allModels.firstNotNullOfOrNull { getInstalledModelPaths(it.id) }
 
         suspend fun selectModel(modelId: String) {
             preferencesManager.updateSelectedVlmModelId(modelId)

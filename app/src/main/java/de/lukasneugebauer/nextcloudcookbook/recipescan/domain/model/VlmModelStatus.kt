@@ -58,8 +58,7 @@ data class DeviceCapabilityInfo(
 
     fun hasRecommendedRamFor(spec: VlmModelSpec): Boolean = totalRamGb >= spec.recommendedMinRamGb - 0.5
 
-    fun hasSufficientStorageFor(spec: VlmModelSpec): Boolean =
-        availableStorageBytes >= spec.totalSizeBytes + STORAGE_SAFETY_MARGIN_BYTES
+    fun hasSufficientStorageFor(spec: VlmModelSpec): Boolean = availableStorageBytes >= spec.totalSizeBytes + STORAGE_SAFETY_MARGIN_BYTES
 
     companion object {
         private const val BYTES_PER_GIB = 1024.0 * 1024.0 * 1024.0

@@ -151,13 +151,22 @@ class OpenAiCompatibleConfigTest {
         assertFalse(root.get("stream").asBoolean)
 
         val messages = root.getAsJsonArray("messages")
-        assertEquals("system", messages.get(0).asJsonObject.get("role").asString)
-        val userContent = messages.get(1).asJsonObject.getAsJsonArray("content")
-        assertEquals("text", userContent.get(0).asJsonObject.get("type").asString)
-        assertEquals("image_url", userContent.get(1).asJsonObject.get("type").asString)
+        val systemMessage = messages.get(0).asJsonObject
+        assertEquals("system", systemMessage.get("role").asString)
+
+        val userMessage = messages.get(1).asJsonObject
+        val userContent = userMessage.getAsJsonArray("content")
+        val textPart = userContent.get(0).asJsonObject
+        assertEquals("text", textPart.get("type").asString)
+
+        val imagePart = userContent.get(1).asJsonObject
+        assertEquals("image_url", imagePart.get("type").asString)
         assertEquals(
             "data:image/jpeg;base64,QUJD",
-            userContent.get(1).asJsonObject.getAsJsonObject("image_url").get("url").asString,
+            imagePart
+                .getAsJsonObject("image_url")
+                .get("url")
+                .asString,
         )
     }
 }

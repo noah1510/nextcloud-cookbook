@@ -1,5 +1,6 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.data
 
+import android.annotation.RequiresApi
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -281,6 +282,7 @@ class VlmImagePreprocessor
             }
         }
 
+        @RequiresApi(Build.VERSION_CODES.P)
         private fun decodeWithImageDecoder(
             uri: Uri,
             maxDecodeDimension: Int,

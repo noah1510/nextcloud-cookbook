@@ -47,10 +47,13 @@ set(GGML_VULKAN ON CACHE BOOL "" FORCE)
 set(Vulkan_INCLUDE_DIR "${VULKAN_HEADERS_DIR}/include" CACHE PATH "" FORCE)
 
 if(ANDROID)
-    if(CMAKE_ANDROID_API)
+    # ggml-vulkan uses Vulkan 1.1 core entry points such as
+    # vkGetPhysicalDeviceFeatures2. The NDK's libvulkan.so stub only exports
+    # those symbols from API 29 onwards, regardless of the app's minSdk.
+    if(CMAKE_ANDROID_API AND CMAKE_ANDROID_API GREATER_EQUAL 29)
         set(_vulkan_api_level "${CMAKE_ANDROID_API}")
     else()
-        set(_vulkan_api_level "25")
+        set(_vulkan_api_level "29")
     endif()
 
     if(ANDROID_ABI STREQUAL "arm64-v8a")
@@ -74,7 +77,8 @@ if(ANDROID)
             message(FATAL_ERROR
                 "Android NDK libvulkan.so not found under '${CMAKE_SYSROOT}/usr/lib/${_vulkan_abi_dir}'.")
         endif()
-        list(GET _vulkan_library_candidates 0 _vulkan_library)
+        math(EXPR _vulkan_last_index "${_vulkan_library_count} - 1")
+        list(GET _vulkan_library_candidates ${_vulkan_last_index} _vulkan_library)
     endif()
     set(Vulkan_LIBRARY "${_vulkan_library}" CACHE FILEPATH "" FORCE)
 endif()

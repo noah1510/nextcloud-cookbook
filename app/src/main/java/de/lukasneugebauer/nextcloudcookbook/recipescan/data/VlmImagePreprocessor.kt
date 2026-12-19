@@ -78,7 +78,7 @@ class VlmImagePreprocessor
                     throw IOException("Selected image file was empty ($sourceUri).")
                 }
 
-                Timber.d("Persisted scan image (${bytesCopied} bytes) to ${targetFile.absolutePath}")
+                Timber.d("Persisted scan image ($bytesCopied bytes) to ${targetFile.absolutePath}")
                 Uri.fromFile(targetFile)
             }
 

@@ -32,6 +32,7 @@ struct CallbackContext {
 };
 
 void throw_runtime_exception(JNIEnv * env, const std::string & message) {
+    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "%s", message.c_str());
     if (env->ExceptionCheck()) {
         return;
     }
@@ -344,6 +345,17 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
     mtmd_params.print_timings = false;
     mtmd_params.progress_callback = model_progress_callback;
     mtmd_params.progress_callback_user_data = &cb_ctx;
+
+    {
+        const int32_t n_ubatch = static_cast<int32_t>(llama_n_ubatch(lctx));
+        const auto mem = mtmd_get_memory_usage(mmproj_path.c_str(), mtmd_params);
+        if (mem.use_non_causal && mem.image_max_tokens > n_ubatch) {
+            mtmd_params.image_max_tokens = n_ubatch;
+            if (mtmd_params.image_min_tokens > n_ubatch) {
+                mtmd_params.image_min_tokens = n_ubatch;
+            }
+        }
+    }
 
     mctx = mtmd_init_from_file(mmproj_path.c_str(), model, mtmd_params);
     if (mctx == nullptr) {

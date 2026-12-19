@@ -46,7 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,28 +85,32 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     HideBottomNavigation()
+
+    val handleSelectedUri: (Uri) -> Unit = { selectedUri ->
+        viewModel.onImageSelected(uri = selectedUri)
+    }
 
     val takePictureLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
             if (success) {
-                pendingCameraUri?.let { uri ->
-                    viewModel.onImageSelected(uri)
+                pendingCameraUriString?.toUri()?.let { uri ->
+                    handleSelectedUri(uri)
                 }
             }
         }
 
     val pickImageLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            uri?.let { viewModel.onImageSelected(it) }
+            uri?.let { handleSelectedUri(it) }
         }
 
     val launchCamera: () -> Unit = {
         runCatching { createScanPhotoUri(context) }
             .onSuccess { uri ->
-                pendingCameraUri = uri
+                pendingCameraUriString = uri.toString()
                 takePictureLauncher.launch(uri)
             }.onFailure {
                 viewModel.onErrorMessage(context.getString(R.string.error_image_processing_failed))
@@ -374,23 +378,58 @@ private fun CropImageContent(
             style = MaterialTheme.typography.bodyMedium,
         )
 
-        if (step.previewBitmap != null) {
-            RecipeCropOverlay(
-                bitmap = step.previewBitmap,
-                cropRect = step.cropRect,
-                onCropRectChange = onCropRectChange,
-            )
-        } else {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(240.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
+        when {
+            step.isLoadingPreview -> {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(240.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            step.previewBitmap != null -> {
+                RecipeCropOverlay(
+                    bitmap = step.previewBitmap,
+                    cropRect = step.cropRect,
+                    onCropRectChange = onCropRectChange,
+                )
+            }
+
+            else -> {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors =
+                        CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(dimensionResource(id = R.dimen.padding_m)),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.error_image_processing_failed),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        if (!step.previewError.isNullOrBlank()) {
+                            Text(
+                                text = step.previewError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
             }
         }
+
+        val isReadyForActions = !step.isLoadingPreview && step.previewBitmap != null && step.previewError == null
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -398,6 +437,7 @@ private fun CropImageContent(
         ) {
             OutlinedButton(
                 onClick = onRotateClick,
+                enabled = isReadyForActions,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(imageVector = Icons.Default.RotateRight, contentDescription = null)
@@ -406,6 +446,7 @@ private fun CropImageContent(
             }
             OutlinedButton(
                 onClick = onResetCropClick,
+                enabled = isReadyForActions,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(imageVector = Icons.Default.CropFree, contentDescription = null)
@@ -416,6 +457,7 @@ private fun CropImageContent(
 
         Button(
             onClick = onExtractClick,
+            enabled = isReadyForActions,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null)

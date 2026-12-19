@@ -3,14 +3,22 @@ package de.lukasneugebauer.nextcloudcookbook.recipescan.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import timber.log.Timber
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -23,8 +31,10 @@ data class PreparedVlmImage(
 )
 
 /**
- * Decodes, EXIF-orients, optionally rotates/crops, downscales, and packs an image into raw RGB24
- * bytes suitable for llama.cpp's `mtmd_bitmap_init(nx, ny, rgb)`.
+ * Persists picked/captured images to app-private cache, decodes via platform ImageDecoder
+ * (API 28+, supporting JPEG/PNG/WebP/HEIF/HEIC/AVIF/UltraHDR and EXIF orientation) with
+ * BitmapFactory fallback, applies optional rotation/crop/resize, and packs RGB24 bytes for
+ * llama.cpp's `mtmd_bitmap_init(nx, ny, rgb)`.
  */
 @Singleton
 class VlmImagePreprocessor
@@ -32,6 +42,46 @@ class VlmImagePreprocessor
     constructor(
         @ApplicationContext private val context: Context,
     ) {
+        private val scanCacheDir: File
+            get() = File(context.cacheDir, SCAN_CACHE_DIR_NAME).apply { mkdirs() }
+
+        /**
+         * Copies a picked or captured image into a seekable app-private cache file so subsequent
+         * preview, rotation, crop, and inference passes never lose temporary Photo Picker URI
+         * permissions or fail on non-reopenable content streams.
+         */
+        suspend fun persistImageToCache(sourceUri: Uri): Uri =
+            withContext(Dispatchers.IO) {
+                if (sourceUri.scheme == "file") {
+                    val existing = sourceUri.path?.let(::File)
+                    if (existing != null && existing.isFile && existing.length() > 0L) {
+                        return@withContext sourceUri
+                    }
+                }
+
+                pruneOldScanCacheFiles()
+                val targetFile = File(scanCacheDir, "scan-${UUID.randomUUID()}.img")
+
+                val input =
+                    openUriInputStream(sourceUri)
+                        ?: throw IOException("Could not open image stream for URI ($sourceUri).")
+
+                var bytesCopied = 0L
+                input.use { stream ->
+                    FileOutputStream(targetFile).use { out ->
+                        bytesCopied = stream.copyTo(out, bufferSize = COPY_BUFFER_SIZE)
+                    }
+                }
+
+                if (bytesCopied <= 0L || !targetFile.isFile || targetFile.length() <= 0L) {
+                    targetFile.delete()
+                    throw IOException("Selected image file was empty ($sourceUri).")
+                }
+
+                Timber.d("Persisted scan image (${bytesCopied} bytes) to ${targetFile.absolutePath}")
+                Uri.fromFile(targetFile)
+            }
+
         suspend fun prepareImage(
             uri: Uri,
             cropRect: CropRect,
@@ -40,14 +90,15 @@ class VlmImagePreprocessor
         ): PreparedVlmImage =
             withContext(Dispatchers.IO) {
                 val orientedBitmap =
-                    loadOrientedBitmap(
+                    loadOrientedBitmapOrThrow(
                         uri = uri,
                         maxDecodeDimension = max(maxDimension * 2, DEFAULT_MAX_DECODE_DIMENSION),
                         extraRotationDegrees = userRotationDegrees,
-                    ) ?: throw IOException("Failed to decode image from URI: $uri")
+                    )
 
                 var croppedBitmap: Bitmap? = null
                 var resizedBitmap: Bitmap? = null
+                var argbBitmap: Bitmap? = null
                 try {
                     val cropSource =
                         if (cropRect.isFullImage()) {
@@ -64,10 +115,17 @@ class VlmImagePreprocessor
                                 ).also { croppedBitmap = it }
                         }
 
-                    val finalBitmap =
+                    val scaledBitmap =
                         scaleToMaxDimension(cropSource, maxDimension).also {
                             if (it !== cropSource) {
                                 resizedBitmap = it
+                            }
+                        }
+
+                    val finalBitmap =
+                        ensureArgb8888(scaledBitmap).also {
+                            if (it !== scaledBitmap) {
+                                argbBitmap = it
                             }
                         }
 
@@ -77,6 +135,13 @@ class VlmImagePreprocessor
                         rgbBytes = extractRgb24Bytes(finalBitmap),
                     )
                 } finally {
+                    if (argbBitmap != null &&
+                        argbBitmap !== resizedBitmap &&
+                        argbBitmap !== croppedBitmap &&
+                        argbBitmap !== orientedBitmap
+                    ) {
+                        argbBitmap?.recycle()
+                    }
                     if (resizedBitmap != null && resizedBitmap !== croppedBitmap && resizedBitmap !== orientedBitmap) {
                         resizedBitmap?.recycle()
                     }
@@ -91,31 +156,97 @@ class VlmImagePreprocessor
             uri: Uri,
             userRotationDegrees: Int,
             maxDimension: Int = PREVIEW_MAX_DIMENSION,
-        ): Bitmap? =
+        ): Bitmap =
             withContext(Dispatchers.IO) {
-                loadOrientedBitmap(
+                loadOrientedBitmapOrThrow(
                     uri = uri,
                     maxDecodeDimension = maxDimension,
                     extraRotationDegrees = userRotationDegrees,
                 )
             }
 
-        private fun loadOrientedBitmap(
+        private fun loadOrientedBitmapOrThrow(
             uri: Uri,
             maxDecodeDimension: Int,
             extraRotationDegrees: Int,
-        ): Bitmap? {
+        ): Bitmap {
+            var imageDecoderFailure: Throwable? = null
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val decoded = decodeWithImageDecoder(uri, maxDecodeDimension)
+                    return applyExtraRotation(ensureArgb8888(decoded), extraRotationDegrees)
+                } catch (e: Throwable) {
+                    imageDecoderFailure = e
+                    Timber.w(e, "ImageDecoder failed for $uri, falling back to BitmapFactory")
+                }
+            }
+
+            return try {
+                val decoded = decodeWithBitmapFactory(uri, maxDecodeDimension, extraRotationDegrees)
+                ensureArgb8888(decoded)
+            } catch (fallbackError: Throwable) {
+                val details =
+                    buildString {
+                        append("Failed to decode image (scheme=${uri.scheme}). ")
+                        if (imageDecoderFailure != null) {
+                            append("ImageDecoder: ${imageDecoderFailure.javaClass.simpleName}: ${imageDecoderFailure.message}. ")
+                        }
+                        append("BitmapFactory: ${fallbackError.javaClass.simpleName}: ${fallbackError.message}")
+                    }
+                throw IOException(details, fallbackError)
+            }
+        }
+
+        private fun decodeWithImageDecoder(
+            uri: Uri,
+            maxDecodeDimension: Int,
+        ): Bitmap {
+            val source =
+                if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+                    ImageDecoder.createSource(File(requireNotNull(uri.path)))
+                } else {
+                    ImageDecoder.createSource(context.contentResolver, uri)
+                }
+
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val srcWidth = info.size.width
+                val srcHeight = info.size.height
+                val largest = max(srcWidth, srcHeight)
+                if (largest > maxDecodeDimension && maxDecodeDimension > 0) {
+                    val scale = maxDecodeDimension.toFloat() / largest.toFloat()
+                    val targetWidth = (srcWidth * scale).roundToInt().coerceAtLeast(1)
+                    val targetHeight = (srcHeight * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetWidth, targetHeight)
+                }
+            }
+        }
+
+        private fun decodeWithBitmapFactory(
+            uri: Uri,
+            maxDecodeDimension: Int,
+            extraRotationDegrees: Int,
+        ): Bitmap {
+            val localFile = uri.takeIf { it.scheme == "file" }?.path?.let(::File)
+
             val bounds =
                 BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
                 }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return null
+            if (localFile != null) {
+                BitmapFactory.decodeFile(localFile.absolutePath, bounds)
+            } else {
+                openUriInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                } ?: throw IOException("Unable to open input stream for bounds decoding.")
+            }
 
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                throw IOException("Unsupported or unreadable image format (bounds=${bounds.outWidth}x${bounds.outHeight}).")
+            }
 
-            val exifRotation = readExifRotationDegrees(uri)
+            val exifRotation = readExifRotationDegrees(uri, localFile)
             val decodeOptions =
                 BitmapFactory.Options().apply {
                     inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDecodeDimension)
@@ -123,36 +254,84 @@ class VlmImagePreprocessor
                 }
 
             val decoded =
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOptions)
-                } ?: return null
+                if (localFile != null) {
+                    BitmapFactory.decodeFile(localFile.absolutePath, decodeOptions)
+                } else {
+                    openUriInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, decodeOptions)
+                    }
+                } ?: throw IOException("BitmapFactory returned null for $uri.")
 
             val totalRotation = ((exifRotation + extraRotationDegrees) % 360 + 360) % 360
-            if (totalRotation == 0) {
-                return decoded
-            }
+            return applyExtraRotation(decoded, totalRotation)
+        }
 
-            val matrix = Matrix().apply { postRotate(totalRotation.toFloat()) }
-            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            if (rotated !== decoded) {
-                decoded.recycle()
+        private fun applyExtraRotation(
+            bitmap: Bitmap,
+            rotationDegrees: Int,
+        ): Bitmap {
+            val normalized = ((rotationDegrees % 360) + 360) % 360
+            if (normalized == 0) return bitmap
+            val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) {
+                bitmap.recycle()
             }
             return rotated
         }
 
-        private fun readExifRotationDegrees(uri: Uri): Int =
+        private fun ensureArgb8888(bitmap: Bitmap): Bitmap {
+            if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+            val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
+            if (converted !== bitmap) {
+                bitmap.recycle()
+            }
+            return converted
+        }
+
+        private fun openUriInputStream(uri: Uri): InputStream? {
+            if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+                return File(requireNotNull(uri.path)).inputStream()
+            }
+            val direct = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+            if (direct != null) return direct
+            return runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                    ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                }
+            }.getOrNull()
+        }
+
+        private fun readExifRotationDegrees(
+            uri: Uri,
+            localFile: File?,
+        ): Int =
             runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                        ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                        ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                        ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                        else -> 0
+                val exif =
+                    if (localFile != null) {
+                        ExifInterface(localFile.absolutePath)
+                    } else {
+                        openUriInputStream(uri)?.use { stream -> ExifInterface(stream) }
                     }
-                } ?: 0
+                when (exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
             }.getOrDefault(0)
 
+        private fun pruneOldScanCacheFiles() {
+            runCatching {
+                val files = scanCacheDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+                files.drop(MAX_CACHED_SCAN_FILES).forEach { it.delete() }
+            }
+        }
+
         companion object {
+            private const val SCAN_CACHE_DIR_NAME = "recipe_scans"
+            private const val MAX_CACHED_SCAN_FILES = 5
+            private const val COPY_BUFFER_SIZE = 32 * 1024
             private const val DEFAULT_MAX_DECODE_DIMENSION = 2048
             private const val PREVIEW_MAX_DIMENSION = 1400
 

@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 sealed interface ScanRecipeStep {
@@ -35,6 +36,8 @@ sealed interface ScanRecipeStep {
     data class CropImage(
         val imageUri: Uri,
         val previewBitmap: Bitmap?,
+        val isLoadingPreview: Boolean = true,
+        val previewError: String? = null,
         val cropRect: CropRect = CropRect.FULL,
         val rotationDegrees: Int = 0,
     ) : ScanRecipeStep
@@ -82,6 +85,7 @@ class ScanRecipeViewModel
             )
         val uiState: StateFlow<ScanRecipeUiState> = _uiState.asStateFlow()
 
+        private var previewJob: Job? = null
         private var extractionJob: Job? = null
 
         init {
@@ -126,18 +130,61 @@ class ScanRecipeViewModel
         }
 
         fun onImageSelected(uri: Uri) {
+            previewJob?.cancel()
             _uiState.update {
                 it.copy(
                     step =
                         ScanRecipeStep.CropImage(
                             imageUri = uri,
                             previewBitmap = null,
+                            isLoadingPreview = true,
+                            previewError = null,
                             cropRect = CropRect.FULL,
                             rotationDegrees = 0,
                         ),
                 )
             }
-            loadPreviewBitmap(uri = uri, rotationDegrees = 0)
+
+            previewJob =
+                viewModelScope.launch {
+                    try {
+                        val cachedUri = imagePreprocessor.persistImageToCache(sourceUri = uri)
+                        val bitmap =
+                            imagePreprocessor.loadPreviewBitmap(
+                                uri = cachedUri,
+                                userRotationDegrees = 0,
+                            )
+                        _uiState.update { current ->
+                            if (current.step !is ScanRecipeStep.CropImage) return@update current
+                            current.copy(
+                                step =
+                                    ScanRecipeStep.CropImage(
+                                        imageUri = cachedUri,
+                                        previewBitmap = bitmap,
+                                        isLoadingPreview = false,
+                                        previewError = null,
+                                        cropRect = CropRect.FULL,
+                                        rotationDegrees = 0,
+                                    ),
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Timber.e(e, "Failed to load selected recipe photo preview from $uri")
+                        _uiState.update { current ->
+                            val cropStep = current.step as? ScanRecipeStep.CropImage ?: return@update current
+                            current.copy(
+                                step =
+                                    cropStep.copy(
+                                        previewBitmap = null,
+                                        isLoadingPreview = false,
+                                        previewError = e.message ?: e.javaClass.simpleName,
+                                    ),
+                            )
+                        }
+                    }
+                }
         }
 
         fun updateCropRect(cropRect: CropRect) {
@@ -153,6 +200,7 @@ class ScanRecipeViewModel
 
         fun rotateImageClockwise() {
             val step = _uiState.value.step as? ScanRecipeStep.CropImage ?: return
+            if (step.isLoadingPreview) return
             val nextRotation = (step.rotationDegrees + 90) % 360
             _uiState.update {
                 it.copy(
@@ -160,6 +208,8 @@ class ScanRecipeViewModel
                         step.copy(
                             rotationDegrees = nextRotation,
                             cropRect = CropRect.FULL,
+                            isLoadingPreview = true,
+                            previewError = null,
                         ),
                 )
             }
@@ -167,6 +217,7 @@ class ScanRecipeViewModel
         }
 
         fun backToImageSelection() {
+            previewJob?.cancel()
             cancelExtraction()
             _uiState.update { current ->
                 val hasInstalled = current.modelStates.values.any { it is VlmModelDownloadState.Installed }
@@ -180,11 +231,16 @@ class ScanRecipeViewModel
             val current = _uiState.value
             val (imageUri, cropRect, rotationDegrees) =
                 when (val step = current.step) {
-                    is ScanRecipeStep.CropImage -> Triple(step.imageUri, step.cropRect, step.rotationDegrees)
+                    is ScanRecipeStep.CropImage -> {
+                        if (step.isLoadingPreview || step.previewError != null) return
+                        Triple(step.imageUri, step.cropRect, step.rotationDegrees)
+                    }
+
                     is ScanRecipeStep.Error -> {
                         val uri = step.imageUri ?: return
                         Triple(uri, step.cropRect, step.rotationDegrees)
                     }
+
                     else -> return
                 }
 
@@ -243,6 +299,8 @@ class ScanRecipeViewModel
                                     ScanRecipeStep.CropImage(
                                         imageUri = imageUri,
                                         previewBitmap = null,
+                                        isLoadingPreview = true,
+                                        previewError = null,
                                         cropRect = cropRect,
                                         rotationDegrees = rotationDegrees,
                                     ),
@@ -273,6 +331,8 @@ class ScanRecipeViewModel
                         ScanRecipeStep.CropImage(
                             imageUri = uri,
                             previewBitmap = null,
+                            isLoadingPreview = true,
+                            previewError = null,
                             cropRect = errorStep.cropRect,
                             rotationDegrees = errorStep.rotationDegrees,
                         ),
@@ -289,16 +349,45 @@ class ScanRecipeViewModel
             uri: Uri,
             rotationDegrees: Int,
         ) {
-            viewModelScope.launch {
-                val bitmap = imagePreprocessor.loadPreviewBitmap(uri = uri, userRotationDegrees = rotationDegrees)
-                _uiState.update { current ->
-                    val cropStep = current.step as? ScanRecipeStep.CropImage ?: return@update current
-                    if (cropStep.imageUri != uri || cropStep.rotationDegrees != rotationDegrees) {
-                        return@update current
+            previewJob?.cancel()
+            previewJob =
+                viewModelScope.launch {
+                    try {
+                        val bitmap = imagePreprocessor.loadPreviewBitmap(uri = uri, userRotationDegrees = rotationDegrees)
+                        _uiState.update { current ->
+                            val cropStep = current.step as? ScanRecipeStep.CropImage ?: return@update current
+                            if (cropStep.imageUri != uri || cropStep.rotationDegrees != rotationDegrees) {
+                                return@update current
+                            }
+                            current.copy(
+                                step =
+                                    cropStep.copy(
+                                        previewBitmap = bitmap,
+                                        isLoadingPreview = false,
+                                        previewError = null,
+                                    ),
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Timber.e(e, "Failed to reload recipe photo preview from $uri")
+                        _uiState.update { current ->
+                            val cropStep = current.step as? ScanRecipeStep.CropImage ?: return@update current
+                            if (cropStep.imageUri != uri || cropStep.rotationDegrees != rotationDegrees) {
+                                return@update current
+                            }
+                            current.copy(
+                                step =
+                                    cropStep.copy(
+                                        previewBitmap = null,
+                                        isLoadingPreview = false,
+                                        previewError = e.message ?: e.javaClass.simpleName,
+                                    ),
+                            )
+                        }
                     }
-                    current.copy(step = cropStep.copy(previewBitmap = bitmap))
                 }
-            }
         }
 
         private fun resolveActiveModel(
@@ -316,6 +405,7 @@ class ScanRecipeViewModel
 
         override fun onCleared() {
             super.onCleared()
+            previewJob?.cancel()
             recipeExtractor.cancelExtraction()
         }
     }

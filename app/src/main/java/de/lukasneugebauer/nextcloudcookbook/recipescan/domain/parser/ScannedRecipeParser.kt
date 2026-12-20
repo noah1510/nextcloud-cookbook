@@ -83,10 +83,12 @@ class ScannedRecipeParser {
                             deduplicate = true,
                         ),
                     ingredients =
-                        parseStringList(
-                            obj.firstPresent("ingredients", "recipeIngredient"),
-                            stripListPrefix = true,
-                            deduplicate = false,
+                        normalizeIngredients(
+                            parseStringList(
+                                obj.firstPresent("ingredients", "recipeIngredient"),
+                                stripListPrefix = true,
+                                deduplicate = false,
+                            ),
                         ),
                     instructions = instructions,
                 )
@@ -214,6 +216,93 @@ class ScannedRecipeParser {
         return null
     }
 
+    internal fun normalizeIngredients(rawIngredients: List<String>): List<String> {
+        val result = mutableListOf<String>()
+
+        fun addHeading(rawHeading: String) {
+            val heading = rawHeading.trim().trimEnd(':').trim()
+            if (heading.isEmpty()) return
+            val formatted = "## $heading"
+            if (!result.lastOrNull().equals(formatted, ignoreCase = true)) {
+                result += formatted
+            }
+        }
+
+        for (entry in rawIngredients) {
+            val trimmed = entry.trim()
+            if (trimmed.isEmpty()) continue
+
+            if (trimmed.startsWith("##")) {
+                addHeading(trimmed.removePrefix("##"))
+                continue
+            }
+
+            val standaloneMatch = STANDALONE_HEADING_REGEX.matchEntire(trimmed)
+            if (standaloneMatch != null) {
+                val label = standaloneMatch.groupValues[1].trim()
+                if (label.lowercase(Locale.ROOT) !in NON_SECTION_PREFIXES) {
+                    addHeading(label)
+                    continue
+                }
+            }
+
+            val inlineSectionMatch = INLINE_SECTION_INGREDIENT_REGEX.matchEntire(trimmed)
+            if (inlineSectionMatch != null) {
+                val label = inlineSectionMatch.groupValues[1].trim()
+                val rest = inlineSectionMatch.groupValues[2].trim()
+                val splitRest = splitQuantifiedIngredients(rest)
+                if (label.lowercase(Locale.ROOT) !in NON_SECTION_PREFIXES &&
+                    (splitRest.size > 1 || startsWithQuantity(rest))
+                ) {
+                    addHeading(label)
+                    result += splitRest
+                    continue
+                }
+            }
+
+            result += splitQuantifiedIngredients(trimmed)
+        }
+
+        return result
+    }
+
+    internal fun splitQuantifiedIngredients(raw: String): List<String> {
+        val parts = mutableListOf<String>()
+        var parenDepth = 0
+        var segmentStart = 0
+        var i = 0
+        while (i < raw.length) {
+            when (val ch = raw[i]) {
+                '(', '[' -> parenDepth++
+                ')', ']' -> if (parenDepth > 0) parenDepth--
+                ',', ';' -> {
+                    if (parenDepth == 0) {
+                        val hasSpaceAfter = i + 1 < raw.length && raw[i + 1].isWhitespace()
+                        if (ch == ';' || hasSpaceAfter) {
+                            val before = raw.substring(segmentStart, i).trim()
+                            val after = raw.substring(i + 1).trimStart()
+                            if (before.length >= 2 && startsWithQuantity(after)) {
+                                parts += before
+                                segmentStart = i + 1
+                            }
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        val tail = raw.substring(segmentStart).trim()
+        if (tail.isNotEmpty()) {
+            parts += tail
+        }
+        return parts
+    }
+
+    private fun startsWithQuantity(text: String): Boolean {
+        val first = text.firstOrNull() ?: return false
+        return first.isDigit() || Character.getType(first) == Character.OTHER_NUMBER.toInt()
+    }
+
     private fun isDuplicateOfInstructions(
         description: String,
         instructions: List<String>,
@@ -284,5 +373,17 @@ class ScannedRecipeParser {
         private val FIRST_POSITIVE_INT_REGEX = Regex("\\d+")
         private val HOURS_REGEX = Regex("(\\d+(?:[.,]\\d+)?)\\s*(?:h|hr|hrs|hour|hours|std\\.?|stunde|stunden)\\b")
         private val MINUTES_REGEX = Regex("(\\d+)\\s*(?:m|min\\.?|mins|minute|minutes|minuten)\\b")
+        private val STANDALONE_HEADING_REGEX = Regex("^([^:\\d]{2,40}):$")
+        private val INLINE_SECTION_INGREDIENT_REGEX = Regex("^([^:\\d]{2,40}):\\s+(.+)$")
+        private val NON_SECTION_PREFIXES =
+            setOf(
+                "optional",
+                "note",
+                "tip",
+                "tipp",
+                "hinweis",
+                "alternativ",
+                "alternative",
+            )
     }
 }

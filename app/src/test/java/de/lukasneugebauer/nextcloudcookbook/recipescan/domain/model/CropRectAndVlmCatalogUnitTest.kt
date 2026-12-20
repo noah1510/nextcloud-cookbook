@@ -108,20 +108,29 @@ class CropRectAndVlmCatalogUnitTest {
             RecipeJsonGrammar.FIELD_ORDER.indexOf("ingredients") <
                 RecipeJsonGrammar.FIELD_ORDER.indexOf("tools"),
         )
+        assertTrue(
+            RecipeJsonGrammar.FIELD_ORDER.indexOf("keywords") <
+                RecipeJsonGrammar.FIELD_ORDER.indexOf("category"),
+        )
     }
 
     @Test
-    fun `user prompt includes explicit field descriptions and optional existing categories`() {
+    fun `user prompt includes explicit field descriptions, language lock, and optional existing categories`() {
         val defaultPrompt = RecipeJsonGrammar.USER_PROMPT
         RecipeJsonGrammar.FIELD_ORDER.forEach { field ->
             assertTrue("Prompt missing field '$field'", defaultPrompt.contains("- $field ("))
         }
+        assertTrue(RecipeJsonGrammar.SYSTEM_PROMPT.contains("never translate into English"))
         assertTrue(defaultPrompt.contains("Never copy or repeat preparation instructions"))
         assertTrue(defaultPrompt.contains("Never include ingredients, dough, or food items"))
         assertTrue(defaultPrompt.contains("Never list individual ingredients here"))
+        assertTrue(defaultPrompt.contains("never in English unless the recipe itself is in English"))
+        assertFalse(defaultPrompt.contains("cookies, Christmas"))
+        assertFalse(defaultPrompt.contains("salad, drink"))
 
         val withCategories =
             RecipeJsonGrammar.buildUserPrompt(listOf("  Backen ", "Suppen", "Backen", ""))
         assertTrue(withCategories.contains("Backen, Suppen"))
+        assertTrue(withCategories.contains("Never pick an unrelated category"))
     }
 }

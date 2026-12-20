@@ -158,6 +158,76 @@ class ScannedRecipeParserUnitTest {
     }
 
     @Test
+    fun `normalizes ingredient section headings and splits multi-ingredient lines safely`() {
+        val raw =
+            """
+            {
+              "name": "Zimtsterne",
+              "servings": null,
+              "ingredients": [
+                "250 g Bütenzarte Köllnflocken",
+                "1,5 EL Öl",
+                "1 Zwiebel, fein gewürfelt",
+                "100 g Nüsse (50 g Mandeln, 50 g Haselnüsse)",
+                "Optional: 1 EL Rum",
+                "Glasur: 1 Eiweiß, 1-2 EL Zitronensaft",
+                "200 g Puderzucker",
+                "1 TL Salz, ½ TL Pfeffer"
+              ],
+              "instructions": ["Alles verarbeiten."],
+              "description": "",
+              "prepTimeMinutes": null,
+              "cookTimeMinutes": 10,
+              "totalTimeMinutes": null,
+              "tools": ["Pfanne"],
+              "keywords": ["Plätzchen", "Weihnachten"],
+              "category": "Gebäck"
+            }
+            """.trimIndent()
+
+        val draft = parser.parse(raw).getOrThrow()
+        assertEquals(
+            listOf(
+                "250 g Bütenzarte Köllnflocken",
+                "1,5 EL Öl",
+                "1 Zwiebel, fein gewürfelt",
+                "100 g Nüsse (50 g Mandeln, 50 g Haselnüsse)",
+                "Optional: 1 EL Rum",
+                "## Glasur",
+                "1 Eiweiß",
+                "1-2 EL Zitronensaft",
+                "200 g Puderzucker",
+                "1 TL Salz",
+                "½ TL Pfeffer",
+            ),
+            draft.ingredients,
+        )
+    }
+
+    @Test
+    fun `normalizes standalone section labels and avoids duplicate markdown headings`() {
+        val normalized =
+            parser.normalizeIngredients(
+                listOf(
+                    "Für den Teig:",
+                    "200 g Mehl",
+                    "##Glasur:",
+                    "Glasur: 1 Eiweiß, 1-2 EL Zitronensaft",
+                ),
+            )
+        assertEquals(
+            listOf(
+                "## Für den Teig",
+                "200 g Mehl",
+                "## Glasur",
+                "1 Eiweiß",
+                "1-2 EL Zitronensaft",
+            ),
+            normalized,
+        )
+    }
+
+    @Test
     fun `fails cleanly on empty recipe or invalid JSON`() {
         assertTrue(parser.parse("No JSON at all").isFailure)
         assertTrue(parser.parse("{invalid json").isFailure)

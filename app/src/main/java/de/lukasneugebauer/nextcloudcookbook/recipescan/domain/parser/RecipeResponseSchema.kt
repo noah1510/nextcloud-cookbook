@@ -38,8 +38,8 @@ object RecipeResponseSchema {
                 RecipeJsonGrammar.fieldDescription("totalTimeMinutes", existingCategories),
             )
             properties.addStringArrayField("tools", RecipeJsonGrammar.fieldDescription("tools", existingCategories))
-            properties.addStringField("category", RecipeJsonGrammar.fieldDescription("category", existingCategories))
             properties.addStringArrayField("keywords", RecipeJsonGrammar.fieldDescription("keywords", existingCategories))
+            properties.addStringField("category", RecipeJsonGrammar.fieldDescription("category", existingCategories))
             add("properties", properties)
 
             val required = JsonArray()

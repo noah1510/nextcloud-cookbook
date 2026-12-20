@@ -10,6 +10,8 @@ object RecipeJsonGrammar {
     const val SYSTEM_PROMPT =
         "You extract cooking recipes from photos of cookbooks, magazines, or handwritten notes. " +
             "Transcribe the recipe faithfully in the exact language shown in the image. " +
+            "Every text field (name, ingredients, instructions, description, tools, keywords, category) " +
+            "MUST be written in the exact language of the recipe in the image — never translate into English or another language. " +
             "Do not invent ingredients, steps, times, or descriptions that are not shown. " +
             "Use \"\" for missing text fields, null for missing numbers, and [] for missing lists. " +
             "Respond ONLY with a single valid JSON object matching the requested schema."
@@ -25,42 +27,49 @@ object RecipeJsonGrammar {
             "cookTimeMinutes",
             "totalTimeMinutes",
             "tools",
-            "category",
             "keywords",
+            "category",
         )
 
     private val BASE_FIELD_DESCRIPTIONS: Map<String, String> =
         linkedMapOf(
-            "name" to "Short dish title as shown in the image.",
+            "name" to "Short dish title exactly as shown in the image.",
             "servings" to
                 "Integer number of servings, portions, or pieces explicitly stated in the image (e.g. 4); null if not stated.",
             "ingredients" to
-                "Ingredients with their quantities and units as shown, one per entry (e.g. \"250 g Mehl\").",
+                "List of individual ingredients with quantity and unit in the recipe's language, strictly ONE " +
+                "single ingredient per entry. If a line in the image lists multiple ingredients separated by " +
+                "commas or semicolons, split each ingredient into its own entry. If ingredients are grouped " +
+                "under a sub-heading (e.g. a label with a colon), put the sub-heading as its own entry " +
+                "prefixed with \"## \" (without the colon), followed by each ingredient as a separate entry.",
             "instructions" to
-                "Preparation and cooking steps in order, one clear step per entry, transcribed from the image.",
+                "Preparation and cooking steps in order, one clear step per entry, transcribed faithfully " +
+                "in the recipe's language.",
             "description" to
-                "Optional 1-2 sentence intro or summary printed separately about the dish; \"\" if none is printed. " +
-                "Never copy or repeat preparation instructions here.",
+                "Optional 1-2 sentence intro or summary printed separately about the dish, in the recipe's " +
+                "language; \"\" if none is printed. Never copy or repeat preparation instructions here.",
             "prepTimeMinutes" to
-                "Active preparation time in minutes before cooking or baking, only if explicitly stated; otherwise null. " +
-                "Do not split a cooking or baking time range (e.g. \"8-10 min\") into prepTimeMinutes and cookTimeMinutes.",
+                "Active preparation time in minutes before cooking or baking, only if explicitly stated; " +
+                "otherwise null. Do not split a cooking or baking time range (e.g. \"8-10 min\") into " +
+                "prepTimeMinutes and cookTimeMinutes.",
             "cookTimeMinutes" to
                 "Cooking, baking, or simmering time in minutes, only if explicitly stated " +
                 "(for a range like \"8-10 min\", use the upper bound as a single integer, e.g. 10); otherwise null.",
             "totalTimeMinutes" to
-                "Total time in minutes only if explicitly stated, or prepTimeMinutes + cookTimeMinutes when both are " +
-                "explicitly known; otherwise null.",
+                "Total time in minutes only if explicitly stated, or prepTimeMinutes + cookTimeMinutes when " +
+                "both are explicitly known; otherwise null.",
             "tools" to
-                "Physical kitchen cookware, utensils, or appliances explicitly mentioned in the recipe " +
-                "(e.g. pan, oven, mixing bowl, baking sheet). Never include ingredients, dough, or food items. " +
+                "Physical kitchen cookware, utensils, or appliances explicitly mentioned in the recipe, " +
+                "written strictly in the recipe's language. Never include ingredients, dough, or food items. " +
                 "Use [] if no kitchen tools are mentioned.",
-            "category" to
-                "Single broad dish category in the recipe's language matching what the dish actually is " +
-                "(e.g. baking, dessert, main dish, soup, salad, drink), or \"\" if unclear.",
             "keywords" to
-                "0 to 5 short high-level recipe tags in the recipe's language describing dish type, occasion, cuisine, " +
-                "or diet (e.g. cookies, Christmas, baking, vegetarian). Never list individual ingredients here. " +
-                "Use [] if none clearly apply.",
+                "0 to 5 short high-level recipe tags written strictly in the exact language of the recipe " +
+                "(never in English unless the recipe itself is in English), describing dish type, occasion, " +
+                "cuisine, or diet. Never list individual ingredients here. Use [] if none clearly apply.",
+            "category" to
+                "Single short dish category written strictly in the exact language of the recipe matching " +
+                "what the finished dish actually is (based on the dish title, instructions, and keywords — " +
+                "never on a single liquid ingredient); use \"\" if unclear.",
         )
 
     private val FIELD_TYPES: Map<String, String> =
@@ -74,8 +83,8 @@ object RecipeJsonGrammar {
             "cookTimeMinutes" to "integer or null",
             "totalTimeMinutes" to "integer or null",
             "tools" to "array of strings",
-            "category" to "string",
             "keywords" to "array of strings",
+            "category" to "string",
         )
 
     fun sanitizeExistingCategories(existingCategories: List<String>): List<String> =
@@ -92,9 +101,12 @@ object RecipeJsonGrammar {
         if (fieldName == "category") {
             val sanitized = sanitizeExistingCategories(existingCategories)
             if (sanitized.isNotEmpty()) {
-                return "Single broad dish category in the recipe's language matching what the dish actually is. " +
-                    "Prefer an exact match from these existing cookbook categories if one clearly fits: " +
-                    "${sanitized.joinToString(", ")}; otherwise use another fitting short category or \"\"."
+                return "Single short dish category written strictly in the exact language of the recipe " +
+                    "matching what the finished dish actually is (based on the dish title, instructions, " +
+                    "and keywords — never on a single liquid ingredient). Reuse one of these existing " +
+                    "categories ONLY if it genuinely matches this dish: ${sanitized.joinToString(", ")}. " +
+                    "Never pick an unrelated category from that list; if none fits, write a fitting short " +
+                    "category in the recipe's language or \"\"."
             }
         }
         return requireNotNull(BASE_FIELD_DESCRIPTIONS[fieldName]) { "Unknown recipe field: $fieldName" }
@@ -122,7 +134,8 @@ object RecipeJsonGrammar {
      * llama.cpp GBNF grammar constraining generation to the exact recipe extraction JSON schema.
      * Verbatim recipe content (name, servings, ingredients, instructions) is generated first so
      * compact 2B Vision-Language Models with thinking disabled can ground derived metadata
-     * (description, times, tools, category, keywords) in the already-transcribed text.
+     * (description, times, tools, keywords, category) in the already-transcribed text, with
+     * keywords directly preceding category to reinforce dish classification.
      */
     val GBNF: String =
         """
@@ -136,8 +149,8 @@ object RecipeJsonGrammar {
             "\"cookTimeMinutes\"" ws ":" ws nullable-int ws "," ws
             "\"totalTimeMinutes\"" ws ":" ws nullable-int ws "," ws
             "\"tools\"" ws ":" ws string-array ws "," ws
-            "\"category\"" ws ":" ws string ws "," ws
-            "\"keywords\"" ws ":" ws string-array ws
+            "\"keywords\"" ws ":" ws string-array ws "," ws
+            "\"category\"" ws ":" ws string ws
             "}" ws
 
         nullable-int ::= "null" | [0-9] [0-9]? [0-9]? [0-9]?

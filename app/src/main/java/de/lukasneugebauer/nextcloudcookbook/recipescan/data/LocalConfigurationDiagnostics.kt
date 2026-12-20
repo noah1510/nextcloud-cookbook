@@ -158,11 +158,27 @@ class LocalConfigurationDiagnostics
                     }
                 val sampling = spec.samplingConfig
                 var failure: Exception? = null
+                var attemptStartAtNs = System.nanoTime()
                 var loadDoneAtNs = 0L
                 var encodeStartAtNs = 0L
                 var generationStartAtNs = 0L
                 var generatedTokenCount = 0
-                val startAtNs = System.nanoTime()
+                var lastLoadPercent = -1
+                var lastReportedTokens = -1
+                var deviceReported = false
+
+                fun markModelLoaded(nowNs: Long) {
+                    if (loadDoneAtNs != 0L) return
+                    loadDoneAtNs = nowNs
+                    val loadMs = ((loadDoneAtNs - attemptStartAtNs).coerceAtLeast(0L)) / NANOS_PER_MILLI
+                    update(
+                        id = VlmCheckId.LocalModelLoad,
+                        status = VlmCheckStatus.Passed,
+                        detail = UiText.StringResource(R.string.vlm_test_local_load_ok, loadMs / 1000.0),
+                    )
+                    reportDeviceBackend()
+                    deviceReported = true
+                }
 
                 try {
                     LlamaMtmdBridge.extractRecipeJson(
@@ -194,32 +210,75 @@ class LocalConfigurationDiagnostics
                                     val now = System.nanoTime()
                                     when (stage) {
                                         LlamaMtmdBridge.STAGE_LOADING_MODEL -> {
-                                            if (progress >= 0.999f && loadDoneAtNs == 0L) {
-                                                loadDoneAtNs = now
+                                            if (progress >= 0.999f) {
+                                                markModelLoaded(now)
+                                                return
+                                            }
+                                            if (loadDoneAtNs != 0L || (progress <= 0.0f && lastLoadPercent > 0)) {
+                                                attemptStartAtNs = now
+                                                loadDoneAtNs = 0L
+                                                encodeStartAtNs = 0L
+                                                generationStartAtNs = 0L
+                                                generatedTokenCount = 0
+                                                lastLoadPercent = -1
+                                                lastReportedTokens = -1
+                                                deviceReported = false
+                                                update(VlmCheckId.LocalInferenceDevice, VlmCheckStatus.Pending)
+                                                update(VlmCheckId.LocalPerformance, VlmCheckStatus.Pending)
+                                            }
+                                            val percent = (progress * 100f).toInt().coerceIn(0, 99)
+                                            if (percent != lastLoadPercent) {
+                                                lastLoadPercent = percent
+                                                update(
+                                                    id = VlmCheckId.LocalModelLoad,
+                                                    status = VlmCheckStatus.Running,
+                                                    detail =
+                                                        UiText.StringResource(
+                                                            R.string.vlm_test_local_load_progress,
+                                                            percent,
+                                                        ),
+                                                )
                                             }
                                         }
 
                                         LlamaMtmdBridge.STAGE_ENCODING_IMAGE -> {
+                                            markModelLoaded(now)
                                             if (encodeStartAtNs == 0L) {
                                                 encodeStartAtNs = now
-                                                if (loadDoneAtNs == 0L) {
-                                                    loadDoneAtNs = now
-                                                }
+                                                update(
+                                                    id = VlmCheckId.LocalPerformance,
+                                                    status = VlmCheckStatus.Running,
+                                                    detail =
+                                                        UiText.StringResource(
+                                                            R.string.vlm_test_local_performance_encoding,
+                                                        ),
+                                                )
                                             }
                                         }
 
                                         LlamaMtmdBridge.STAGE_GENERATING -> {
+                                            markModelLoaded(now)
+                                            if (encodeStartAtNs == 0L) {
+                                                encodeStartAtNs = now
+                                            }
                                             if (generationStartAtNs == 0L) {
                                                 generationStartAtNs = now
-                                                if (encodeStartAtNs == 0L) {
-                                                    encodeStartAtNs = now
-                                                }
-                                                if (loadDoneAtNs == 0L) {
-                                                    loadDoneAtNs = now
-                                                }
                                             }
                                             if (tokensGenerated > generatedTokenCount) {
                                                 generatedTokenCount = tokensGenerated
+                                            }
+                                            if (generatedTokenCount != lastReportedTokens) {
+                                                lastReportedTokens = generatedTokenCount
+                                                update(
+                                                    id = VlmCheckId.LocalPerformance,
+                                                    status = VlmCheckStatus.Running,
+                                                    detail =
+                                                        UiText.StringResource(
+                                                            R.string.vlm_test_local_performance_generating,
+                                                            generatedTokenCount,
+                                                            BENCHMARK_MAX_TOKENS,
+                                                        ),
+                                                )
                                             }
                                         }
                                     }
@@ -260,13 +319,15 @@ class LocalConfigurationDiagnostics
                         return@withContext results
                     }
 
-                    val loadMs = ((loadDoneAtNs - startAtNs).coerceAtLeast(0L)) / NANOS_PER_MILLI
-                    update(
-                        id = VlmCheckId.LocalModelLoad,
-                        status = VlmCheckStatus.Passed,
-                        detail = UiText.StringResource(R.string.vlm_test_local_load_ok, loadMs / 1000.0),
-                    )
-                    reportDeviceBackend()
+                    if (!deviceReported) {
+                        val loadMs = ((loadDoneAtNs - attemptStartAtNs).coerceAtLeast(0L)) / NANOS_PER_MILLI
+                        update(
+                            id = VlmCheckId.LocalModelLoad,
+                            status = VlmCheckStatus.Passed,
+                            detail = UiText.StringResource(R.string.vlm_test_local_load_ok, loadMs / 1000.0),
+                        )
+                        reportDeviceBackend()
+                    }
                     update(
                         id = VlmCheckId.LocalPerformance,
                         status = VlmCheckStatus.Failed,
@@ -281,15 +342,15 @@ class LocalConfigurationDiagnostics
                 }
 
                 val effectiveLoadDoneAtNs = if (loadDoneAtNs != 0L) loadDoneAtNs else endAtNs
-                val loadMs = ((effectiveLoadDoneAtNs - startAtNs).coerceAtLeast(0L)) / NANOS_PER_MILLI
-                update(
-                    id = VlmCheckId.LocalModelLoad,
-                    status = VlmCheckStatus.Passed,
-                    detail = UiText.StringResource(R.string.vlm_test_local_load_ok, loadMs / 1000.0),
-                )
-                reportDeviceBackend()
-
-                update(VlmCheckId.LocalPerformance, VlmCheckStatus.Running)
+                val loadMs = ((effectiveLoadDoneAtNs - attemptStartAtNs).coerceAtLeast(0L)) / NANOS_PER_MILLI
+                if (!deviceReported) {
+                    update(
+                        id = VlmCheckId.LocalModelLoad,
+                        status = VlmCheckStatus.Passed,
+                        detail = UiText.StringResource(R.string.vlm_test_local_load_ok, loadMs / 1000.0),
+                    )
+                    reportDeviceBackend()
+                }
                 val encodeStart = if (encodeStartAtNs != 0L) encodeStartAtNs else effectiveLoadDoneAtNs
                 val generationStart = if (generationStartAtNs != 0L) generationStartAtNs else endAtNs
                 val imageEncodeMs = ((generationStart - encodeStart).coerceAtLeast(0L)) / NANOS_PER_MILLI
@@ -400,7 +461,7 @@ class LocalConfigurationDiagnostics
 
         companion object {
             private const val BENCHMARK_IMAGE_DIMENSION = VlmImagePreprocessor.DIAGNOSTIC_IMAGE_DIMENSION
-            private const val BENCHMARK_MAX_TOKENS = 64
+            private const val BENCHMARK_MAX_TOKENS = 24
             private const val BENCHMARK_CONTEXT_TOKENS = 4096
             private const val NANOS_PER_MILLI = 1_000_000L
             private const val SLOW_SCAN_WARNING_SECONDS = 120.0

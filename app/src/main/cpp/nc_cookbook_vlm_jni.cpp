@@ -661,7 +661,7 @@ ExtractionAttemptResult run_extraction_attempt(
 
         std::string generated_utf8;
         std::string pending_utf8;
-        const int32_t token_limit = std::max<int32_t>(64, cfg.max_tokens);
+        const int32_t token_limit = std::max<int32_t>(1, cfg.max_tokens);
         std::vector<char> piece_buf(256);
 
         notify_stage(cb_ctx, kStageGenerating, 0.0f, 0, "");

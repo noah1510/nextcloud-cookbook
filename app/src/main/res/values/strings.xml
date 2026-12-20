@@ -306,6 +306,7 @@
     <string name="vlm_test_local_installed_ok">Model files for %1$s are present.</string>
     <string name="vlm_test_local_installed_missing_detail">Model %1$s is not downloaded.</string>
     <string name="vlm_test_local_fix_installed">Download the model first, wait until the download and checksum verification finish, then test again.</string>
+    <string name="vlm_test_local_load_progress">Loading model and vision projector… %1$d%%</string>
     <string name="vlm_test_local_load_ok">Model and vision projector loaded in %1$.1f s.</string>
     <string name="vlm_test_local_error_detail">Error: %1$s</string>
     <string name="vlm_test_local_fix_load">The model could not be loaded. Delete and re-download the model, free RAM by closing other apps, or choose a smaller model.</string>
@@ -316,6 +317,8 @@
     <string name="vlm_test_local_device_gpu">Inference runs on GPU: %1$s</string>
     <string name="vlm_test_local_device_unknown">The native runtime did not report whether inference uses CPU or GPU.</string>
     <string name="vlm_test_local_fix_device">Reinstall the app with a matching native runtime to inspect the execution backend, or use an OpenAI-compatible endpoint.</string>
+    <string name="vlm_test_local_performance_encoding">Analyzing diagnostic image…</string>
+    <string name="vlm_test_local_performance_generating">Generating benchmark tokens… %1$d / %2$d</string>
     <string name="vlm_test_local_performance_ok">Estimated recipe scan time: ~%1$.0f s (model load %2$.1f s + image analysis %3$.1f s + extraction %4$.1f s at %5$.1f tokens/s, benchmark generated %6$d tokens).</string>
     <string name="vlm_test_local_performance_failed_detail">The benchmark did not generate any tokens.</string>
     <string name="vlm_test_local_performance_slow_warning">Local inference is slow on this device (~%1$.0f s per recipe). Close background apps, choose a lighter model, or use an OpenAI-compatible endpoint.</string>

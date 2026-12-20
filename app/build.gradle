@@ -63,6 +63,7 @@ android {
             }
             externalNativeBuild {
                 cmake {
+                    cFlags "-O3"
                     cppFlags "-std=c++17 -O3"
                     arguments "-DANDROID_STL=c++_shared",
                             "-DLLAMA_CPP_DIR=${llamaCppDirPath}",
@@ -87,6 +88,16 @@ android {
             applicationIdSuffix '.debug'
             versionNameSuffix '-debug'
             debuggable true
+            if (llamaCppAvailable) {
+                externalNativeBuild {
+                    cmake {
+                        // Keep native llama.cpp/ggml kernels optimized even in debug APKs;
+                        // otherwise NDK's Debug build appends -O0 and omits NDEBUG, making
+                        // CPU vision encoding ~10-30x slower.
+                        arguments "-DCMAKE_BUILD_TYPE=Release"
+                    }
+                }
+            }
         }
         release {
             shrinkResources true

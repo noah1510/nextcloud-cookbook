@@ -289,6 +289,7 @@
     <string name="vlm_test_openai_fix_key_quota">The API key is valid but the quota or rate limit was reached (HTTP 429). Check billing or quota, or wait and retry.</string>
     <string name="vlm_test_openai_fix_key_model_access">The API key cannot use this model (the server reported that the model is unknown or not permitted). Choose an allowed model or update the permissions of the key.</string>
     <string name="vlm_test_openai_fix_chat_request">The endpoint rejected the chat request. Make sure it implements POST /chat/completions for the selected model.</string>
+    <string name="vlm_test_openai_fix_key_empty_content">The model accepted the request but returned no text. The API key works; pick a model that answers within the response length limit or increase that limit on the server.</string>
     <string name="vlm_test_openai_fix_protocol">The server returned a response that is not an OpenAI Chat Completions response. Verify the base URL and the OpenAI compatibility of the endpoint.</string>
     <string name="vlm_test_openai_vision_ok">The model processed the test image and returned valid recipe JSON matching the required schema.</string>
     <string name="vlm_test_openai_fix_vision_not_supported">The model cannot process images. Select a vision-capable model (for example gpt-4o-mini or gpt-4o) or check that image input is enabled on the server.</string>

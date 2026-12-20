@@ -30,7 +30,7 @@ In addition to local models, users can configure any OpenAI-compatible Chat Comp
 - **API key** (optional for local servers; sent as `Authorization: Bearer <key>`).
 - **Model**: entered manually or loaded from `GET {baseUrl}/models` and selected from a list.
 
-When the OpenAI-compatible API is active in the scanner settings, camera/gallery photos are cropped/rotated/resized and JPEG-encoded locally, then uploaded as a base64 `image_url` data URL to `POST {baseUrl}/chat/completions` with the same extraction prompt. The model response is parsed by the existing resilient `ScannedRecipeParser`. Selecting an on-device model switches back to local inference. Photos are only sent to the configured endpoint when this option is explicitly selected.
+When the OpenAI-compatible API is active in the scanner settings, camera/gallery photos are cropped/rotated/resized and JPEG-encoded locally, then uploaded as a base64 `image_url` data URL to `POST {baseUrl}/chat/completions` with the same extraction prompt. The request has no output token limit and asks for a strict JSON Schema via `response_format` (`RecipeResponseSchema.kt`) so the model is constrained to the exact recipe fields. Endpoints that reject strict structured output are retried with JSON mode and then without `response_format`; responses are still validated by the existing resilient `ScannedRecipeParser`. Selecting an on-device model switches back to local inference. Photos are only sent to the configured endpoint when this option is explicitly selected.
 
 ## Architecture Overview
 

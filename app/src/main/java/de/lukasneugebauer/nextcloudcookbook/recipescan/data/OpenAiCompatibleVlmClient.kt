@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonGrammar
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeResponseSchema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -26,6 +27,8 @@ class OpenAiCompatibleApiException(
     message: String,
     val httpCode: Int? = null,
     val isProtocolError: Boolean = false,
+    val isEmptyContent: Boolean = false,
+    val finishReason: String? = null,
 ) : IOException(message) {
     constructor(
         message: String,
@@ -37,6 +40,21 @@ class OpenAiCompatibleApiException(
     ) {
         initCause(cause)
     }
+}
+
+/** How strictly a chat request constrains the model to structured JSON output. */
+internal enum class ResponseFormat {
+    JSON_SCHEMA,
+    JSON_OBJECT,
+    NONE,
+    ;
+
+    fun simpler(): ResponseFormat =
+        when (this) {
+            JSON_SCHEMA -> JSON_OBJECT
+            JSON_OBJECT -> NONE
+            NONE -> NONE
+        }
 }
 
 /**
@@ -96,12 +114,15 @@ class OpenAiCompatibleVlmClient
                 throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
             }
 
-            return executeChatRequest(config = config) { useMaxCompletionTokens, includeTemperature ->
+            return executeChatRequest(
+                config = config,
+                useStructuredOutput = true,
+            ) { _, includeTemperature, responseFormat ->
                 buildChatRequestJson(
                     config = config,
                     imageBase64 = imageBase64,
-                    useMaxCompletionTokens = useMaxCompletionTokens,
                     includeTemperature = includeTemperature,
+                    responseFormat = responseFormat,
                 )
             }
         }
@@ -122,7 +143,8 @@ class OpenAiCompatibleVlmClient
                     executeChatRequest(
                         config = config,
                         initialIncludeTemperature = false,
-                    ) { useMaxCompletionTokens, includeTemperature ->
+                        allowEmptyContent = true,
+                    ) { useMaxCompletionTokens, includeTemperature, _ ->
                         buildTextChatRequestJson(
                             config = config,
                             maxTokens = maxTokens,
@@ -150,13 +172,15 @@ class OpenAiCompatibleVlmClient
                     throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
                 }
                 val content =
-                    executeChatRequest(config = config) { useMaxCompletionTokens, includeTemperature ->
+                    executeChatRequest(
+                        config = config,
+                        useStructuredOutput = true,
+                    ) { _, includeTemperature, responseFormat ->
                         buildChatRequestJson(
                             config = config,
                             imageBase64 = imageBase64,
-                            useMaxCompletionTokens = useMaxCompletionTokens,
                             includeTemperature = includeTemperature,
-                            maxTokens = VISION_TEST_MAX_TOKENS,
+                            responseFormat = responseFormat,
                         )
                     }
                 Result.success(content)
@@ -174,13 +198,20 @@ class OpenAiCompatibleVlmClient
         private suspend fun executeChatRequest(
             config: OpenAiCompatibleConfig,
             initialIncludeTemperature: Boolean = true,
-            buildPayload: (useMaxCompletionTokens: Boolean, includeTemperature: Boolean) -> String,
+            allowEmptyContent: Boolean = false,
+            useStructuredOutput: Boolean = false,
+            buildPayload: (
+                useMaxCompletionTokens: Boolean,
+                includeTemperature: Boolean,
+                responseFormat: ResponseFormat,
+            ) -> String,
         ): String {
             var useMaxCompletionTokens = false
             var includeTemperature = initialIncludeTemperature
+            var responseFormat = if (useStructuredOutput) ResponseFormat.JSON_SCHEMA else ResponseFormat.NONE
             var retryCount = 0
             while (true) {
-                val payload = buildPayload(useMaxCompletionTokens, includeTemperature)
+                val payload = buildPayload(useMaxCompletionTokens, includeTemperature, responseFormat)
                 val request =
                     Request
                         .Builder()
@@ -196,10 +227,10 @@ class OpenAiCompatibleVlmClient
                 val body = response.use { it.body?.string().orEmpty() }
 
                 if (isSuccessful) {
-                    return parseChatCompletionContent(body)
+                    return parseChatCompletionContent(body, allowEmptyContent = allowEmptyContent)
                 }
 
-                if (code == 400 && retryCount < 2) {
+                if (code == 400 && retryCount < MAX_CHAT_REQUEST_RETRIES) {
                     var adjustedPayload = false
                     val lowerError = body.lowercase()
                     if (!useMaxCompletionTokens &&
@@ -212,6 +243,13 @@ class OpenAiCompatibleVlmClient
                     if (includeTemperature && lowerError.contains("temperature")) {
                         includeTemperature = false
                         adjustedPayload = true
+                    }
+                    if (!adjustedPayload) {
+                        val simplerFormat = responseFormat.simpler()
+                        if (simplerFormat != responseFormat) {
+                            responseFormat = simplerFormat
+                            adjustedPayload = true
+                        }
                     }
                     if (adjustedPayload) {
                         retryCount++
@@ -287,19 +325,36 @@ class OpenAiCompatibleVlmClient
         companion object {
             private const val REMOTE_READ_TIMEOUT_SECONDS = 180L
             private const val DEFAULT_TEMPERATURE = 0.1
-            private const val DEFAULT_MAX_TOKENS = 2048
             private const val MAX_ERROR_BODY_CHARS = 300
-            internal const val TEXT_TEST_MAX_TOKENS = 16
-            internal const val VISION_TEST_MAX_TOKENS = 1024
+            private const val MAX_CHAT_REQUEST_RETRIES = 4
+            internal const val TEXT_TEST_MAX_TOKENS = 128
             internal const val TEXT_TEST_PROMPT = "Reply with OK."
             private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+            private fun buildResponseFormat(format: ResponseFormat): JsonObject? =
+                when (format) {
+                    ResponseFormat.JSON_SCHEMA ->
+                        JsonObject().apply {
+                            addProperty("type", "json_schema")
+                            add(
+                                "json_schema",
+                                JsonObject().apply {
+                                    addProperty("name", RecipeResponseSchema.NAME)
+                                    addProperty("strict", true)
+                                    add("schema", RecipeResponseSchema.schema)
+                                },
+                            )
+                        }
+                    ResponseFormat.JSON_OBJECT ->
+                        JsonObject().apply { addProperty("type", "json_object") }
+                    ResponseFormat.NONE -> null
+                }
 
             internal fun buildChatRequestJson(
                 config: OpenAiCompatibleConfig,
                 imageBase64: String,
-                useMaxCompletionTokens: Boolean = false,
                 includeTemperature: Boolean = true,
-                maxTokens: Int = DEFAULT_MAX_TOKENS,
+                responseFormat: ResponseFormat = ResponseFormat.JSON_SCHEMA,
             ): String {
                 val messages = JsonArray()
                 messages.add(
@@ -340,11 +395,8 @@ class OpenAiCompatibleVlmClient
                         if (includeTemperature) {
                             addProperty("temperature", DEFAULT_TEMPERATURE)
                         }
-                        addProperty(
-                            if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens",
-                            maxTokens,
-                        )
                         addProperty("stream", false)
+                        buildResponseFormat(responseFormat)?.let { add("response_format", it) }
                         add("messages", messages)
                     }.toString()
             }
@@ -437,7 +489,10 @@ class OpenAiCompatibleVlmClient
                 return null
             }
 
-            internal fun parseChatCompletionContent(body: String): String {
+            internal fun parseChatCompletionContent(
+                body: String,
+                allowEmptyContent: Boolean = false,
+            ): String {
                 val parsed =
                     try {
                         JsonParser.parseString(body)
@@ -453,7 +508,8 @@ class OpenAiCompatibleVlmClient
                     if (choices != null && choices.isJsonArray) {
                         val firstChoice = choices.asJsonArray.firstOrNull()
                         if (firstChoice != null && firstChoice.isJsonObject) {
-                            val message = firstChoice.asJsonObject.get("message")
+                            val choice = firstChoice.asJsonObject
+                            val message = choice.get("message")
                             if (message != null && message.isJsonObject) {
                                 val messageObj = message.asJsonObject
                                 val text = extractContentText(messageObj.get("content"))
@@ -462,6 +518,26 @@ class OpenAiCompatibleVlmClient
                                 if (refusal != null && refusal.isJsonPrimitive && refusal.asString.isNotBlank()) {
                                     throw OpenAiCompatibleApiException("Model refused to extract the recipe: ${refusal.asString}")
                                 }
+                                val finishReason =
+                                    choice
+                                        .get("finish_reason")
+                                        ?.takeIf { it.isJsonPrimitive }
+                                        ?.asString
+                                // A structurally valid Chat Completions response with no text means
+                                // the model was called successfully. Reasoning models can finish
+                                // without a visible answer; that is not evidence of a non-OpenAI
+                                // endpoint or an invalid API key.
+                                if (allowEmptyContent) return ""
+                                throw OpenAiCompatibleApiException(
+                                    message =
+                                        if (finishReason == "length") {
+                                            "Model returned no text: the response length limit was reached before the answer."
+                                        } else {
+                                            "Model returned no text: the response contained no assistant content."
+                                        },
+                                    isEmptyContent = true,
+                                    finishReason = finishReason,
+                                )
                             }
                         }
                     }

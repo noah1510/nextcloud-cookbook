@@ -302,6 +302,7 @@ class OpenAiConfigurationDiagnostics
                 return when {
                     isAuthCode(error.httpCode) -> UiText.StringResource(R.string.vlm_test_openai_fix_key_auth)
                     error.httpCode == 429 -> UiText.StringResource(R.string.vlm_test_openai_fix_key_quota)
+                    error.isEmptyContent -> UiText.StringResource(R.string.vlm_test_openai_fix_key_empty_content)
                     error.httpCode == 404 && lowerMessage.contains("model") ->
                         UiText.StringResource(R.string.vlm_test_openai_fix_key_model_access)
                     error.httpCode == 404 -> UiText.StringResource(R.string.vlm_test_openai_fix_chat_request)
@@ -321,6 +322,7 @@ class OpenAiConfigurationDiagnostics
                 return when {
                     isAuthCode(error.httpCode) -> UiText.StringResource(R.string.vlm_test_openai_fix_key_auth)
                     error.httpCode == 429 -> UiText.StringResource(R.string.vlm_test_openai_fix_key_quota)
+                    error.isEmptyContent -> UiText.StringResource(R.string.vlm_test_openai_fix_vision_empty)
                     lowerMessage.contains("refus") ->
                         UiText.StringResource(R.string.vlm_test_openai_fix_vision_refused)
                     isVisionUnsupported(lowerMessage) ->

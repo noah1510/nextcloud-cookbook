@@ -8,6 +8,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompat
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonGrammar
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeResponseSchema
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -16,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import timber.log.Timber
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -68,6 +70,15 @@ class OpenAiCompatibleVlmClient
     constructor(
         okHttpClient: OkHttpClient,
     ) {
+        private var retryDelay: suspend (Long) -> Unit = { delay(it) }
+
+        internal constructor(
+            okHttpClient: OkHttpClient,
+            retryDelay: suspend (Long) -> Unit,
+        ) : this(okHttpClient) {
+            this.retryDelay = retryDelay
+        }
+
         private val client: OkHttpClient =
             okHttpClient
                 .newBuilder()
@@ -96,7 +107,9 @@ class OpenAiCompatibleVlmClient
                 response.use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        throw buildHttpException(resp.code, body)
+                        val exception = buildHttpException(resp.code, body)
+                        Timber.w("OpenAI-compatible GET %s failed: %s", config.modelsEndpoint, exception.message)
+                        throw exception
                     }
                     Result.success(parseModelIds(body))
                 }
@@ -206,7 +219,8 @@ class OpenAiCompatibleVlmClient
         ): String {
             var includeTemperature = initialIncludeTemperature
             var responseFormat = if (useStructuredOutput) ResponseFormat.JSON_SCHEMA else ResponseFormat.NONE
-            var retryCount = 0
+            var badRequestRetryCount = 0
+            var transientRetryCount = 0
             while (true) {
                 val payload = buildPayload(includeTemperature, responseFormat)
                 val request =
@@ -221,13 +235,14 @@ class OpenAiCompatibleVlmClient
                 val response = execute(request)
                 val isSuccessful = response.isSuccessful
                 val code = response.code
+                val retryAfterHeader = response.header("Retry-After")
                 val body = response.use { it.body?.string().orEmpty() }
 
                 if (isSuccessful) {
                     return parseResponsesContent(body, allowEmptyContent = allowEmptyContent)
                 }
 
-                if (code == 400 && retryCount < MAX_RESPONSE_REQUEST_RETRIES) {
+                if (code == 400 && badRequestRetryCount < MAX_RESPONSE_REQUEST_RETRIES) {
                     var adjustedPayload = false
                     val lowerError = body.lowercase()
                     if (includeTemperature && lowerError.contains("temperature")) {
@@ -242,12 +257,37 @@ class OpenAiCompatibleVlmClient
                         }
                     }
                     if (adjustedPayload) {
-                        retryCount++
+                        badRequestRetryCount++
                         continue
                     }
                 }
 
-                throw buildHttpException(code, body)
+                if (isTransientServerError(code) && transientRetryCount < MAX_TRANSIENT_SERVER_RETRIES) {
+                    val delayMs = computeTransientRetryDelayMs(transientRetryCount, retryAfterHeader)
+                    val detail = extractErrorMessage(body).orEmpty()
+                    Timber.w(
+                        "OpenAI-compatible POST %s (model=%s) returned HTTP %d (%s); retrying in %d ms (%d/%d)",
+                        config.responsesEndpoint,
+                        config.modelId.trim(),
+                        code,
+                        detail.ifEmpty { "no error detail" },
+                        delayMs,
+                        transientRetryCount + 1,
+                        MAX_TRANSIENT_SERVER_RETRIES,
+                    )
+                    transientRetryCount++
+                    retryDelay(delayMs)
+                    continue
+                }
+
+                val exception = buildHttpException(code, body)
+                Timber.w(
+                    "OpenAI-compatible POST %s (model=%s) failed: %s",
+                    config.responsesEndpoint,
+                    config.modelId.trim(),
+                    exception.message,
+                )
+                throw exception
             }
         }
 
@@ -317,9 +357,26 @@ class OpenAiCompatibleVlmClient
             private const val DEFAULT_TEMPERATURE = 0.1
             private const val MAX_ERROR_BODY_CHARS = 300
             private const val MAX_RESPONSE_REQUEST_RETRIES = 4
+            private const val MAX_TRANSIENT_SERVER_RETRIES = 2
+            private const val INITIAL_TRANSIENT_RETRY_DELAY_MS = 1_000L
+            private const val MAX_RETRY_AFTER_MS = 5_000L
             internal const val TEXT_TEST_MAX_TOKENS = 128
             internal const val TEXT_TEST_PROMPT = "Reply with OK."
             private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+            internal fun isTransientServerError(code: Int): Boolean = code == 502 || code == 503 || code == 504
+
+            internal fun computeTransientRetryDelayMs(
+                attemptIndex: Int,
+                retryAfterHeader: String?,
+            ): Long {
+                val retryAfterSeconds = retryAfterHeader?.trim()?.toLongOrNull()
+                if (retryAfterSeconds != null && retryAfterSeconds >= 0L) {
+                    return (retryAfterSeconds * 1_000L).coerceIn(INITIAL_TRANSIENT_RETRY_DELAY_MS, MAX_RETRY_AFTER_MS)
+                }
+                val multiplier = 1L shl attemptIndex.coerceIn(0, 4)
+                return (INITIAL_TRANSIENT_RETRY_DELAY_MS * multiplier).coerceAtMost(MAX_RETRY_AFTER_MS)
+            }
 
             private fun buildTextConfig(format: ResponseFormat): JsonObject? {
                 val formatObj =
@@ -651,17 +708,68 @@ class OpenAiCompatibleVlmClient
                 val root = parsed.asJsonObject
                 val error = root.get("error")
                 if (error != null && error.isJsonObject) {
-                    val message = error.asJsonObject.get("message")
-                    if (message != null && message.isJsonPrimitive) return message.asString
+                    val errorObj = error.asJsonObject
+                    val message =
+                        errorObj
+                            .get("message")
+                            ?.takeIf { it.isJsonPrimitive }
+                            ?.asString
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    val metadataDetail = extractErrorMetadataDetail(errorObj.get("metadata"))
+                    return when {
+                        message != null &&
+                            metadataDetail != null &&
+                            !message.contains(metadataDetail, ignoreCase = true) ->
+                            "$message ($metadataDetail)"
+                        message != null -> message
+                        metadataDetail != null -> metadataDetail
+                        else -> null
+                    }
                 }
                 if (error != null && error.isJsonPrimitive) {
-                    return error.asString
+                    return error.asString.trim().takeIf { it.isNotEmpty() }
                 }
                 val message = root.get("message")
-                if (message != null && message.isJsonPrimitive) return message.asString
+                if (message != null && message.isJsonPrimitive) {
+                    return message.asString.trim().takeIf { it.isNotEmpty() }
+                }
                 val detail = root.get("detail")
-                if (detail != null && detail.isJsonPrimitive) return detail.asString
+                if (detail != null && detail.isJsonPrimitive) {
+                    return detail.asString.trim().takeIf { it.isNotEmpty() }
+                }
                 return null
+            }
+
+            private fun extractErrorMetadataDetail(metadata: JsonElement?): String? {
+                if (metadata == null || !metadata.isJsonObject) return null
+                val metaObj = metadata.asJsonObject
+                val providerName =
+                    metaObj
+                        .get("provider_name")
+                        ?.takeIf { it.isJsonPrimitive }
+                        ?.asString
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                val rawValue =
+                    metaObj
+                        .get("raw")
+                        ?.takeIf { it.isJsonPrimitive }
+                        ?.asString
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                val rawDetail =
+                    rawValue
+                        ?.let { extractErrorMessage(it) ?: it }
+                        ?.trim()
+                        ?.take(MAX_ERROR_BODY_CHARS)
+                        ?.takeIf { it.isNotEmpty() }
+                return when {
+                    providerName != null && rawDetail != null -> "$providerName: $rawDetail"
+                    rawDetail != null -> rawDetail
+                    providerName != null -> providerName
+                    else -> null
+                }
             }
         }
     }

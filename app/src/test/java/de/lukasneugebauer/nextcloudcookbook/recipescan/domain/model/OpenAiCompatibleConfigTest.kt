@@ -1,15 +1,28 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model
 
 import com.google.gson.JsonParser
+import de.lukasneugebauer.nextcloudcookbook.R
+import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleApiException
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmClient
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiConfigurationDiagnostics
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.ResponseFormat
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmImagePreprocessor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeResponseSchema
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeParser
+import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.kotlin.mock
 
 class OpenAiCompatibleConfigTest {
     @Test
@@ -352,5 +365,181 @@ class OpenAiCompatibleConfigTest {
     @Test
     fun `text probe has enough token budget for reasoning models`() {
         assertTrue(OpenAiCompatibleVlmClient.TEXT_TEST_MAX_TOKENS >= 128)
+    }
+
+    @Test
+    fun `extracts upstream provider details from openrouter error metadata`() {
+        val nvidia503Body =
+            """
+            {
+              "error": {
+                "message": "Provider returned error",
+                "code": 503,
+                "metadata": {
+                  "raw": "{\"error\":{\"message\":\"content safety screening is temporarily unavailable\"}}",
+                  "provider_name": "Nvidia"
+                }
+              }
+            }
+            """.trimIndent()
+        assertEquals(
+            "Provider returned error (Nvidia: content safety screening is temporarily unavailable)",
+            OpenAiCompatibleVlmClient.extractErrorMessage(nvidia503Body),
+        )
+
+        val google429Body =
+            """
+            {
+              "error": {
+                "message": "Provider returned error",
+                "code": 429,
+                "metadata": {
+                  "raw": "google/gemma-4-26b-a4b-it:free is temporarily rate-limited upstream.",
+                  "provider_name": "Google AI Studio"
+                }
+              }
+            }
+            """.trimIndent()
+        assertEquals(
+            "Provider returned error (Google AI Studio: google/gemma-4-26b-a4b-it:free is temporarily rate-limited upstream.)",
+            OpenAiCompatibleVlmClient.extractErrorMessage(google429Body),
+        )
+
+        val plainOpenAiError = """{"error":{"message":"Incorrect API key provided"}}"""
+        assertEquals(
+            "Incorrect API key provided",
+            OpenAiCompatibleVlmClient.extractErrorMessage(plainOpenAiError),
+        )
+    }
+
+    @Test
+    fun `retries transient 503 responses without downgrading structured output`() =
+        runTest {
+            val capturedPayloads = mutableListOf<String>()
+            val recordedDelays = mutableListOf<Long>()
+            var attempt = 0
+            val fakeClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val request = chain.request()
+                        val buffer = Buffer()
+                        request.body?.writeTo(buffer)
+                        capturedPayloads += buffer.readUtf8()
+                        attempt++
+                        if (attempt <= 2) {
+                            Response
+                                .Builder()
+                                .request(request)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(503)
+                                .message("Service Unavailable")
+                                .apply {
+                                    if (attempt == 1) {
+                                        header("Retry-After", "3")
+                                    }
+                                }.body(
+                                    """{"error":{"message":"Provider returned error","code":503,"metadata":{"provider_name":"Nvidia","raw":"{\"error\":{\"message\":\"content safety screening is temporarily unavailable\"}}"}}}"""
+                                        .toResponseBody("application/json".toMediaType()),
+                                ).build()
+                        } else {
+                            Response
+                                .Builder()
+                                .request(request)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(
+                                    """{"object":"response","output_text":"{\"name\":\"Pancakes\"}"}"""
+                                        .toResponseBody("application/json".toMediaType()),
+                                ).build()
+                        }
+                    }.build()
+
+            val client = OpenAiCompatibleVlmClient(fakeClient) { recordedDelays += it }
+            val config =
+                OpenAiCompatibleConfig(
+                    baseUrl = "https://openrouter.ai/api/v1",
+                    apiKey = "sk-test",
+                    modelId = "openrouter/free",
+                )
+
+            val result = client.extractRecipeJson(config, "QUJD")
+
+            assertEquals("{\"name\":\"Pancakes\"}", result)
+            assertEquals(3, capturedPayloads.size)
+            assertEquals(listOf(3_000L, 2_000L), recordedDelays)
+            capturedPayloads.forEach { payload ->
+                val root = JsonParser.parseString(payload).asJsonObject
+                assertTrue(root.has("temperature"))
+                assertEquals(
+                    "json_schema",
+                    root
+                        .getAsJsonObject("text")
+                        .getAsJsonObject("format")
+                        .get("type")
+                        .asString,
+                )
+            }
+        }
+
+    @Test
+    fun `surfaces enriched provider error after exhausting 503 retries`() =
+        runTest {
+            var attempts = 0
+            val fakeClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        attempts++
+                        Response
+                            .Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(503)
+                            .message("Service Unavailable")
+                            .body(
+                                """{"error":{"message":"Provider returned error","code":503,"metadata":{"provider_name":"Nvidia","raw":"{\"error\":{\"message\":\"content safety screening is temporarily unavailable\"}}"}}}"""
+                                    .toResponseBody("application/json".toMediaType()),
+                            ).build()
+                    }.build()
+
+            val client = OpenAiCompatibleVlmClient(fakeClient) { }
+            val config =
+                OpenAiCompatibleConfig(
+                    baseUrl = "https://openrouter.ai/api/v1",
+                    apiKey = "sk-test",
+                    modelId = "openrouter/free",
+                )
+
+            val result = client.testVisionRecipeExtraction(config, "QUJD")
+            val exception = result.exceptionOrNull() as OpenAiCompatibleApiException
+
+            assertEquals(3, attempts)
+            assertEquals(503, exception.httpCode)
+            assertEquals(
+                "HTTP 503: Provider returned error (Nvidia: content safety screening is temporarily unavailable)",
+                exception.message,
+            )
+        }
+
+    @Test
+    fun `maps 503 failures to server unavailable remediation in diagnostics`() {
+        val diagnostics =
+            OpenAiConfigurationDiagnostics(
+                client = mock<OpenAiCompatibleVlmClient>(),
+                imagePreprocessor = mock<VlmImagePreprocessor>(),
+                parser = ScannedRecipeParser(),
+            )
+        val error =
+            OpenAiCompatibleApiException(
+                message = "HTTP 503: Provider returned error (Nvidia: content safety screening is temporarily unavailable)",
+                httpCode = 503,
+            )
+
+        val chatRemediation = diagnostics.chatFailureRemediation(error) as UiText.StringResource
+        val visionRemediation = diagnostics.visionFailureRemediation(error) as UiText.StringResource
+        assertEquals(R.string.vlm_test_openai_fix_server_unavailable, chatRemediation.resId)
+        assertEquals(R.string.vlm_test_openai_fix_server_unavailable, visionRemediation.resId)
     }
 }

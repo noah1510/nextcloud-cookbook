@@ -11,6 +11,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigura
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeResponseValidator
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeParser
 import kotlinx.coroutines.CancellationException
+import timber.log.Timber
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -201,6 +202,7 @@ class OpenAiConfigurationDiagnostics
             val textResult = client.testTextCompletion(config)
             val textError = textResult.exceptionOrNull()
             if (textError != null) {
+                Timber.w("OpenAI diagnostic check %s failed: %s", VlmCheckId.OpenAiApiKey, describeError(textError))
                 update(
                     id = VlmCheckId.OpenAiApiKey,
                     status = VlmCheckStatus.Failed,
@@ -239,6 +241,7 @@ class OpenAiConfigurationDiagnostics
             val visionResult = client.testVisionRecipeExtraction(config, imageBase64)
             val visionError = visionResult.exceptionOrNull()
             if (visionError != null) {
+                Timber.w("OpenAI diagnostic check %s failed: %s", VlmCheckId.OpenAiVision, describeError(visionError))
                 update(
                     id = VlmCheckId.OpenAiVision,
                     status = VlmCheckStatus.Failed,
@@ -296,12 +299,14 @@ class OpenAiConfigurationDiagnostics
                 else -> UiText.StringResource(R.string.vlm_test_openai_fix_endpoint_http)
             }
 
-        private fun chatFailureRemediation(error: Throwable?): UiText {
+        internal fun chatFailureRemediation(error: Throwable?): UiText {
             if (error is OpenAiCompatibleApiException) {
                 val lowerMessage = error.message.orEmpty().lowercase()
                 return when {
                     isAuthCode(error.httpCode) -> UiText.StringResource(R.string.vlm_test_openai_fix_key_auth)
                     error.httpCode == 429 -> UiText.StringResource(R.string.vlm_test_openai_fix_key_quota)
+                    isTransientServerCode(error.httpCode) ->
+                        UiText.StringResource(R.string.vlm_test_openai_fix_server_unavailable)
                     error.isEmptyContent -> UiText.StringResource(R.string.vlm_test_openai_fix_key_empty_content)
                     error.httpCode == 404 && lowerMessage.contains("model") ->
                         UiText.StringResource(R.string.vlm_test_openai_fix_key_model_access)
@@ -316,12 +321,14 @@ class OpenAiConfigurationDiagnostics
             return endpointRemediation(error)
         }
 
-        private fun visionFailureRemediation(error: Throwable?): UiText {
+        internal fun visionFailureRemediation(error: Throwable?): UiText {
             if (error is OpenAiCompatibleApiException) {
                 val lowerMessage = error.message.orEmpty().lowercase()
                 return when {
                     isAuthCode(error.httpCode) -> UiText.StringResource(R.string.vlm_test_openai_fix_key_auth)
                     error.httpCode == 429 -> UiText.StringResource(R.string.vlm_test_openai_fix_key_quota)
+                    isTransientServerCode(error.httpCode) ->
+                        UiText.StringResource(R.string.vlm_test_openai_fix_server_unavailable)
                     error.isEmptyContent -> UiText.StringResource(R.string.vlm_test_openai_fix_vision_empty)
                     lowerMessage.contains("refus") ->
                         UiText.StringResource(R.string.vlm_test_openai_fix_vision_refused)
@@ -345,6 +352,8 @@ class OpenAiConfigurationDiagnostics
         }
 
         private fun isAuthCode(httpCode: Int?): Boolean = httpCode == 401 || httpCode == 403
+
+        private fun isTransientServerCode(httpCode: Int?): Boolean = httpCode == 502 || httpCode == 503 || httpCode == 504
 
         private fun isModelAccessError(lowerMessage: String): Boolean {
             if (!lowerMessage.contains("model")) return false

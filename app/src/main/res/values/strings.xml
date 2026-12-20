@@ -287,6 +287,7 @@
     <string name="vlm_test_openai_api_key_ok">The API key is accepted and can call model \"%1$s\".</string>
     <string name="vlm_test_openai_fix_key_auth">The API key was rejected (HTTP 401/403). Check that the key is correct, not expired, and has access to this model or project.</string>
     <string name="vlm_test_openai_fix_key_quota">The API key is valid but the quota or rate limit was reached (HTTP 429). Check billing or quota, or wait and retry.</string>
+    <string name="vlm_test_openai_fix_server_unavailable">The server or upstream model provider is temporarily unavailable (HTTP 502/503/504). Wait and retry, or try a different model.</string>
     <string name="vlm_test_openai_fix_key_model_access">The API key cannot use this model (the server reported that the model is unknown or not permitted). Choose an allowed model or update the permissions of the key.</string>
     <string name="vlm_test_openai_fix_chat_request">The endpoint rejected the request. Make sure it implements POST /responses for the selected model.</string>
     <string name="vlm_test_openai_fix_key_empty_content">The model accepted the request but returned no text. The API key works; pick a model that answers within the response length limit or increase that limit on the server.</string>

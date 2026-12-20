@@ -5,11 +5,13 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "ggml.h"
 #include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
@@ -32,6 +34,107 @@ enum class ExecutionMode : int {
 std::once_flag g_backend_once;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<int> g_last_execution_mode{static_cast<int>(ExecutionMode::kUnknown)};
+
+constexpr size_t kMaxRecentErrorLines = 6;
+constexpr size_t kMaxErrorLineLength = 400;
+std::mutex g_log_mutex;
+std::deque<std::string> g_recent_error_lines;
+enum ggml_log_level g_last_log_level = GGML_LOG_LEVEL_INFO;
+
+int to_android_log_priority(enum ggml_log_level level) {
+    switch (level) {
+        case GGML_LOG_LEVEL_ERROR:
+            return ANDROID_LOG_ERROR;
+        case GGML_LOG_LEVEL_WARN:
+            return ANDROID_LOG_WARN;
+        case GGML_LOG_LEVEL_DEBUG:
+            return ANDROID_LOG_DEBUG;
+        case GGML_LOG_LEVEL_INFO:
+        case GGML_LOG_LEVEL_NONE:
+        case GGML_LOG_LEVEL_CONT:
+        default:
+            return ANDROID_LOG_INFO;
+    }
+}
+
+std::string sanitize_log_chunk(const char * text) {
+    if (text == nullptr) {
+        return {};
+    }
+    std::string out(text);
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) {
+        out.pop_back();
+    }
+    for (char & c : out) {
+        if (c == '\r' || c == '\n') {
+            c = ' ';
+        }
+    }
+    return out;
+}
+
+void llama_android_log_callback(enum ggml_log_level level, const char * text, void * /*user_data*/) {
+    if (text == nullptr || text[0] == '\0') {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    const enum ggml_log_level effective_level =
+        (level == GGML_LOG_LEVEL_CONT) ? g_last_log_level : level;
+    if (level != GGML_LOG_LEVEL_CONT) {
+        g_last_log_level = effective_level;
+    }
+
+    const std::string line = sanitize_log_chunk(text);
+    if (line.empty()) {
+        return;
+    }
+
+    __android_log_print(to_android_log_priority(effective_level), kLogTag, "%s", line.c_str());
+
+    if (effective_level == GGML_LOG_LEVEL_ERROR || effective_level == GGML_LOG_LEVEL_WARN) {
+        if (level == GGML_LOG_LEVEL_CONT && !g_recent_error_lines.empty()) {
+            std::string & last = g_recent_error_lines.back();
+            if (last.size() < kMaxErrorLineLength) {
+                last.append(line.substr(0, kMaxErrorLineLength - last.size()));
+            }
+        } else {
+            g_recent_error_lines.push_back(line.substr(0, kMaxErrorLineLength));
+            while (g_recent_error_lines.size() > kMaxRecentErrorLines) {
+                g_recent_error_lines.pop_front();
+            }
+        }
+    }
+}
+
+void clear_recent_error_logs() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_recent_error_lines.clear();
+    g_last_log_level = GGML_LOG_LEVEL_INFO;
+}
+
+std::string format_recent_error_logs() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_recent_error_lines.empty()) {
+        return {};
+    }
+    std::string combined;
+    for (size_t i = 0; i < g_recent_error_lines.size(); ++i) {
+        if (i > 0) {
+            combined += "\n";
+        }
+        combined += g_recent_error_lines[i];
+    }
+    return combined;
+}
+
+std::string append_native_log_detail(const std::string & base_message) {
+    const std::string logs = format_recent_error_logs();
+    if (logs.empty()) {
+        return base_message;
+    }
+    return base_message + "\n" + logs;
+}
 
 struct CallbackContext {
     JNIEnv * env = nullptr;
@@ -208,6 +311,9 @@ std::vector<ggml_backend_dev_t> list_gpu_devices() {
 
 void ensure_backend_initialized() {
     std::call_once(g_backend_once, []() {
+        ggml_log_set(llama_android_log_callback, nullptr);
+        llama_log_set(llama_android_log_callback, nullptr);
+        mtmd_helper_log_set(llama_android_log_callback, nullptr);
         llama_backend_init();
         const auto gpus = list_gpu_devices();
         if (gpus.empty()) {
@@ -268,6 +374,8 @@ ExtractionAttemptResult run_extraction_attempt(
     bool use_gpu,
     CallbackContext & cb_ctx
 ) {
+    clear_recent_error_logs();
+
     ExtractionAttemptResult result;
     result.execution_mode = use_gpu ? ExecutionMode::kVulkan : ExecutionMode::kCpu;
     g_last_execution_mode.store(static_cast<int>(result.execution_mode), std::memory_order_relaxed);
@@ -334,7 +442,7 @@ ExtractionAttemptResult run_extraction_attempt(
                 result.error_message = "Inference cancelled while loading model.";
             } else {
                 result.can_fallback_to_cpu = use_gpu;
-                result.error_message = "Failed to load GGUF model: " + cfg.model_path;
+                result.error_message = append_native_log_detail("Failed to load GGUF model: " + cfg.model_path);
             }
             return result;
         }
@@ -358,7 +466,7 @@ ExtractionAttemptResult run_extraction_attempt(
                 result.error_message = "Inference cancelled while allocating llama context.";
             } else {
                 result.can_fallback_to_cpu = use_gpu;
-                result.error_message = "Failed to allocate llama context (device may be low on RAM).";
+                result.error_message = append_native_log_detail("Failed to allocate llama context (device may be low on RAM).");
             }
             return result;
         }
@@ -408,7 +516,7 @@ ExtractionAttemptResult run_extraction_attempt(
                 result.error_message = "Inference cancelled while loading vision projector.";
             } else {
                 result.can_fallback_to_cpu = use_gpu;
-                result.error_message = "Failed to load multimodal projector: " + cfg.mmproj_path;
+                result.error_message = append_native_log_detail("Failed to load multimodal projector: " + cfg.mmproj_path);
             }
             return result;
         }
@@ -459,7 +567,7 @@ ExtractionAttemptResult run_extraction_attempt(
         const int32_t tok_res = mtmd_tokenize(mctx, chunks, &input_text, bitmaps, 1);
         if (tok_res != 0) {
             cleanup();
-            result.error_message = "mtmd_tokenize failed with code " + std::to_string(tok_res);
+            result.error_message = append_native_log_detail("mtmd_tokenize failed with code " + std::to_string(tok_res));
             return result;
         }
 
@@ -480,7 +588,7 @@ ExtractionAttemptResult run_extraction_attempt(
                 result.error_message = "Inference cancelled during image encoding.";
             } else {
                 result.can_fallback_to_cpu = use_gpu;
-                result.error_message = "mtmd_helper_eval_chunks failed with code " + std::to_string(eval_res);
+                result.error_message = append_native_log_detail("mtmd_helper_eval_chunks failed with code " + std::to_string(eval_res));
             }
             return result;
         }
@@ -599,7 +707,7 @@ ExtractionAttemptResult run_extraction_attempt(
                     result.error_message = "Inference cancelled during generation.";
                 } else {
                     result.can_fallback_to_cpu = use_gpu && !emitted_any_token;
-                    result.error_message = "llama_process decode failed with code " + std::to_string(dec_res);
+                    result.error_message = append_native_log_detail("llama_process decode failed with code " + std::to_string(dec_res));
                 }
                 return result;
             }
@@ -755,13 +863,17 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
 
     if (!attempt.success && attempt.can_fallback_to_cpu &&
         !g_cancel_requested.load(std::memory_order_relaxed)) {
+        const std::string vulkan_error = attempt.error_message;
         __android_log_print(
             ANDROID_LOG_WARN,
             kLogTag,
             "Vulkan GPU inference failed (%s); falling back to CPU.",
-            attempt.error_message.c_str()
+            vulkan_error.c_str()
         );
         attempt = run_extraction_attempt(cfg, rgb_copy, /*use_gpu=*/false, cb_ctx);
+        if (!attempt.success && !vulkan_error.empty()) {
+            attempt.error_message = "CPU: " + attempt.error_message + "\nVulkan: " + vulkan_error;
+        }
     }
 
     if (!attempt.success) {

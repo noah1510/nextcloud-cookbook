@@ -113,20 +113,34 @@ object LlamaMtmdBridge {
 
     internal fun parseExecutionBackend(raw: String): NativeExecutionBackend {
         val lines =
-            raw.lineSequence()
+            raw
+                .lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .toList()
-        val active = lines.firstOrNull()?.substringBefore('\t')?.trim().orEmpty().ifEmpty { "CPU" }
+        val active =
+            lines
+                .firstOrNull()
+                ?.substringBefore('\t')
+                ?.trim()
+                .orEmpty()
+                .ifEmpty { "CPU" }
         val gpuDevices =
-            lines.drop(1).mapNotNull { line ->
-                val parts = line.split('\t')
-                if (!parts.firstOrNull().equals("GPU", ignoreCase = true)) {
-                    null
-                } else {
-                    parts.drop(1).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").takeIf { it.isNotEmpty() }
+            lines
+                .drop(1)
+                .mapNotNull { line ->
+                    val parts = line.split('\t')
+                    if (!parts.firstOrNull().equals("GPU", ignoreCase = true)) {
+                        null
+                    } else {
+                        parts
+                            .drop(1)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .joinToString(" ")
+                            .takeIf { it.isNotEmpty() }
+                    }
                 }
-            }
         return NativeExecutionBackend(activeBackend = active, gpuDevices = gpuDevices)
     }
 

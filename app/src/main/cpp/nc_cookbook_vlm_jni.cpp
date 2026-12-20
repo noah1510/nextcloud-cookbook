@@ -34,6 +34,7 @@ enum class ExecutionMode : int {
 std::once_flag g_backend_once;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<int> g_last_execution_mode{static_cast<int>(ExecutionMode::kUnknown)};
+std::atomic<bool> g_vulkan_unsupported{false};
 
 constexpr size_t kMaxRecentErrorLines = 6;
 constexpr size_t kMaxErrorLineLength = 400;
@@ -430,8 +431,15 @@ ExtractionAttemptResult run_extraction_attempt(
         cb_ctx.progress_scale = 0.75f;
         notify_stage(cb_ctx, kStageLoadingModel, 0.0f, 0, "");
 
+        ggml_backend_dev_t cpu_only_devices[1] = {nullptr};
         llama_model_params mparams = llama_model_default_params();
         mparams.n_gpu_layers = use_gpu ? -1 : 0;
+        if (!use_gpu) {
+            // Passing a non-null empty device list prevents llama_prepare_model_devices()
+            // from enumerating and initializing unsupported GPU backends (e.g. Vulkan
+            // devices lacking 16-bit storage) during CPU-only loading.
+            mparams.devices = cpu_only_devices;
+        }
         mparams.progress_callback = model_progress_callback;
         mparams.progress_callback_user_data = &cb_ctx;
 
@@ -857,13 +865,17 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
         reinterpret_cast<jbyte *>(rgb_copy.data())
     );
 
-    const bool has_gpu = !list_gpu_devices().empty();
+    const bool try_gpu =
+        !g_vulkan_unsupported.load(std::memory_order_relaxed) && !list_gpu_devices().empty();
     ExtractionAttemptResult attempt =
-        run_extraction_attempt(cfg, rgb_copy, /*use_gpu=*/has_gpu, cb_ctx);
+        run_extraction_attempt(cfg, rgb_copy, /*use_gpu=*/try_gpu, cb_ctx);
 
     if (!attempt.success && attempt.can_fallback_to_cpu &&
         !g_cancel_requested.load(std::memory_order_relaxed)) {
         const std::string vulkan_error = attempt.error_message;
+        if (vulkan_error.find("Unsupported device") != std::string::npos) {
+            g_vulkan_unsupported.store(true, std::memory_order_relaxed);
+        }
         __android_log_print(
             ANDROID_LOG_WARN,
             kLogTag,

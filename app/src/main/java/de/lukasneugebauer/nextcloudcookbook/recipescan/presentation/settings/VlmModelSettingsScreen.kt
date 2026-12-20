@@ -1,5 +1,6 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -68,6 +71,11 @@ import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.Default
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.HideBottomNavigation
 import de.lukasneugebauer.nextcloudcookbook.core.util.openInBrowser
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckId
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResult
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationTestState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
 
@@ -125,11 +133,18 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 onSelectModel = viewModel::selectOpenAiModel,
                 onSaveAndUseClick = viewModel::saveAndUseOpenAi,
                 onUseSavedClick = viewModel::useSavedOpenAi,
+                onTestEndpointClick = viewModel::testOpenAiEndpoint,
             )
 
             Text(
                 text = stringResource(id = R.string.vlm_settings_models_section),
                 style = MaterialTheme.typography.titleMedium,
+            )
+
+            LocalModelTestCard(
+                selectedModel = VlmModelCatalog.findById(uiState.selectedModelId),
+                testState = uiState.localTest,
+                onTestClick = viewModel::testSelectedLocalModel,
             )
 
             uiState.models.forEach { spec ->
@@ -160,6 +175,7 @@ internal fun OpenAiCompatibleSettingsCard(
     onSelectModel: (String) -> Unit,
     onSaveAndUseClick: () -> Unit,
     onUseSavedClick: () -> Unit,
+    onTestEndpointClick: () -> Unit,
 ) {
     var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
     var showModelDialog by rememberSaveable { mutableStateOf(false) }
@@ -368,6 +384,26 @@ internal fun OpenAiCompatibleSettingsCard(
                     }
                 }
             }
+
+            OutlinedButton(
+                onClick = onTestEndpointClick,
+                enabled = !uiState.openAiTest.isRunning,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (uiState.openAiTest.isRunning) {
+                    CircularProgressIndicator(
+                        modifier =
+                            Modifier
+                                .width(18.dp)
+                                .height(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(text = stringResource(id = R.string.vlm_test_action_test_endpoint))
+            }
+
+            ConfigurationTestResults(state = uiState.openAiTest)
         }
     }
 
@@ -397,6 +433,155 @@ internal fun OpenAiCompatibleSettingsCard(
         )
     }
 }
+
+@Composable
+internal fun LocalModelTestCard(
+    selectedModel: VlmModelSpec,
+    testState: VlmConfigurationTestState,
+    onTestClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(dimensionResource(id = R.dimen.padding_m)),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(id = R.string.vlm_test_section_local),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(id = R.string.vlm_test_local_selected_model, selectedModel.displayName),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = onTestClick,
+                enabled = !testState.isRunning,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (testState.isRunning) {
+                    CircularProgressIndicator(
+                        modifier =
+                            Modifier
+                                .width(18.dp)
+                                .height(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(text = stringResource(id = R.string.vlm_test_action_test_local))
+            }
+            ConfigurationTestResults(state = testState)
+        }
+    }
+}
+
+@Composable
+internal fun ConfigurationTestResults(state: VlmConfigurationTestState) {
+    if (state.checks.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        state.checks.forEach { check ->
+            ConfigurationCheckRow(check = check)
+        }
+    }
+}
+
+@Composable
+private fun ConfigurationCheckRow(check: VlmCheckResult) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        when (check.status) {
+            VlmCheckStatus.Running -> {
+                CircularProgressIndicator(
+                    modifier =
+                        Modifier
+                            .width(18.dp)
+                            .height(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+
+            else -> {
+                val (icon, tint) =
+                    when (check.status) {
+                        VlmCheckStatus.Passed ->
+                            Icons.Default.CheckCircle to MaterialTheme.colorScheme.primary
+                        VlmCheckStatus.Failed ->
+                            Icons.Default.Error to MaterialTheme.colorScheme.error
+                        VlmCheckStatus.Warning ->
+                            Icons.Default.Warning to MaterialTheme.colorScheme.error
+                        else ->
+                            Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(id = checkTitleRes(check.id)),
+                style = MaterialTheme.typography.titleSmall,
+                color =
+                    if (check.status == VlmCheckStatus.Skipped) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+            )
+            check.detail?.let { detail ->
+                Text(
+                    text = detail.asString(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (check.status == VlmCheckStatus.Failed || check.status == VlmCheckStatus.Warning) {
+                check.remediation?.let { remediation ->
+                    Text(
+                        text = remediation.asString(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color =
+                            if (check.status == VlmCheckStatus.Failed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@StringRes
+private fun checkTitleRes(id: VlmCheckId): Int =
+    when (id) {
+        VlmCheckId.OpenAiUrl -> R.string.vlm_test_check_openai_url_title
+        VlmCheckId.OpenAiEndpoint -> R.string.vlm_test_check_openai_endpoint_title
+        VlmCheckId.OpenAiModel -> R.string.vlm_test_check_openai_model_title
+        VlmCheckId.OpenAiApiKey -> R.string.vlm_test_check_openai_api_key_title
+        VlmCheckId.OpenAiVision -> R.string.vlm_test_check_openai_vision_title
+        VlmCheckId.LocalRuntime -> R.string.vlm_test_check_local_runtime_title
+        VlmCheckId.LocalModelInstalled -> R.string.vlm_test_check_local_installed_title
+        VlmCheckId.LocalModelLoad -> R.string.vlm_test_check_local_load_title
+        VlmCheckId.LocalInferenceDevice -> R.string.vlm_test_check_local_device_title
+        VlmCheckId.LocalPerformance -> R.string.vlm_test_check_local_performance_title
+    }
 
 @Composable
 internal fun DeviceReadinessCard(capability: DeviceCapabilityInfo) {

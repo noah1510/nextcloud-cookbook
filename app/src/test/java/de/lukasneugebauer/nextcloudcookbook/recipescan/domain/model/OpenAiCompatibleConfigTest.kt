@@ -128,6 +128,31 @@ class OpenAiCompatibleConfigTest {
     }
 
     @Test
+    fun `builds a text-only chat payload for API key validation`() {
+        val config =
+            OpenAiCompatibleConfig(
+                baseUrl = "https://api.openai.com",
+                apiKey = "sk-test",
+                modelId = "gpt-4o-mini",
+            )
+        val payload =
+            OpenAiCompatibleVlmClient.buildTextChatRequestJson(
+                config = config,
+                maxTokens = 16,
+                includeTemperature = false,
+            )
+        val root = JsonParser.parseString(payload).asJsonObject
+
+        assertEquals("gpt-4o-mini", root.get("model").asString)
+        assertEquals(16, root.get("max_tokens").asInt)
+        assertFalse(root.has("temperature"))
+        assertFalse(root.get("stream").asBoolean)
+        val message = root.getAsJsonArray("messages").single().asJsonObject
+        assertEquals("user", message.get("role").asString)
+        assertEquals(OpenAiCompatibleVlmClient.TEXT_TEST_PROMPT, message.get("content").asString)
+    }
+
+    @Test
     fun `builds a vision chat payload that tolerates stricter endpoints`() {
         val config =
             OpenAiCompatibleConfig(

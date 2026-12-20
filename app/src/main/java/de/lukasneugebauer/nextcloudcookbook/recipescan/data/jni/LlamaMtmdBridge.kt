@@ -97,6 +97,42 @@ object LlamaMtmdBridge {
         }
     }
 
+    data class NativeExecutionBackend(
+        val activeBackend: String,
+        val gpuDevices: List<String>,
+    )
+
+    /**
+     * Returns which device the native inference currently executes on (CPU or GPU) and
+     * which GPU backends are registered in the ggml runtime.
+     */
+    fun getExecutionBackend(): NativeExecutionBackend? {
+        if (!libraryLoaded) return null
+        return runCatching { parseExecutionBackend(nativeGetExecutionBackend()) }.getOrNull()
+    }
+
+    internal fun parseExecutionBackend(raw: String): NativeExecutionBackend {
+        val lines =
+            raw.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+        val active = lines.firstOrNull()?.substringBefore('\t')?.trim().orEmpty().ifEmpty { "CPU" }
+        val gpuDevices =
+            lines.drop(1).mapNotNull { line ->
+                val parts = line.split('\t')
+                if (!parts.firstOrNull().equals("GPU", ignoreCase = true)) {
+                    null
+                } else {
+                    parts.drop(1).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").takeIf { it.isNotEmpty() }
+                }
+            }
+        return NativeExecutionBackend(activeBackend = active, gpuDevices = gpuDevices)
+    }
+
+    @JvmStatic
+    private external fun nativeGetExecutionBackend(): String
+
     @JvmStatic
     private external fun nativeExtractRecipeJson(
         modelPath: String,

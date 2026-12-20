@@ -3,8 +3,12 @@ package de.lukasneugebauer.nextcloudcookbook.recipescan.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -236,6 +240,87 @@ class VlmImagePreprocessor
                 }
             }
 
+        /**
+         * Generates a small, clearly readable synthetic recipe card used by the local
+         * configuration test/benchmark.
+         */
+        suspend fun createDiagnosticImageForLocal(maxDimension: Int = DIAGNOSTIC_IMAGE_DIMENSION): PreparedVlmImage =
+            withContext(Dispatchers.IO) {
+                val bitmap = createDiagnosticBitmap(maxDimension)
+                try {
+                    val argbBitmap = ensureArgb8888(bitmap)
+                    PreparedVlmImage(
+                        width = argbBitmap.width,
+                        height = argbBitmap.height,
+                        rgbBytes = extractRgb24Bytes(argbBitmap),
+                    )
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+
+        /**
+         * Generates a small, clearly readable synthetic recipe card encoded as JPEG for
+         * the remote endpoint configuration test.
+         */
+        suspend fun createDiagnosticImageForUpload(
+            maxDimension: Int = DIAGNOSTIC_IMAGE_DIMENSION,
+            jpegQuality: Int = DEFAULT_REMOTE_JPEG_QUALITY,
+        ): PreparedRemoteVlmImage =
+            withContext(Dispatchers.IO) {
+                val bitmap = createDiagnosticBitmap(maxDimension)
+                try {
+                    val argbBitmap = ensureArgb8888(bitmap)
+                    val output = ByteArrayOutputStream()
+                    if (!argbBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, output)) {
+                        throw IOException("Failed to encode diagnostic recipe image as JPEG.")
+                    }
+                    PreparedRemoteVlmImage(
+                        width = argbBitmap.width,
+                        height = argbBitmap.height,
+                        jpegBytes = output.toByteArray(),
+                    )
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+
+        private fun createDiagnosticBitmap(size: Int): Bitmap {
+            val dimension = size.coerceIn(256, 1024)
+            val bitmap = Bitmap.createBitmap(dimension, dimension, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(Color.rgb(250, 248, 240))
+            val titlePaint =
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.BLACK
+                    textSize = dimension * 0.065f
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+            val bodyPaint =
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(30, 30, 30)
+                    textSize = dimension * 0.048f
+                }
+            val lines =
+                listOf(
+                    "Test Recipe" to true,
+                    "Servings: 2" to false,
+                    "Ingredients:" to true,
+                    "2 eggs" to false,
+                    "1 cup flour" to false,
+                    "Instructions:" to true,
+                    "1. Mix eggs and flour." to false,
+                    "2. Cook for 5 minutes." to false,
+                )
+            var y = dimension * 0.13f
+            val lineHeight = dimension * 0.1f
+            for ((text, bold) in lines) {
+                canvas.drawText(text, dimension * 0.08f, y, if (bold) titlePaint else bodyPaint)
+                y += lineHeight
+            }
+            return bitmap
+        }
+
         suspend fun loadPreviewBitmap(
             uri: Uri,
             userRotationDegrees: Int,
@@ -421,6 +506,7 @@ class VlmImagePreprocessor
             private const val PREVIEW_MAX_DIMENSION = 1400
             internal const val DEFAULT_REMOTE_MAX_DIMENSION = 1536
             internal const val DEFAULT_REMOTE_JPEG_QUALITY = 85
+            internal const val DIAGNOSTIC_IMAGE_DIMENSION = 512
 
             internal fun calculateInSampleSize(
                 width: Int,

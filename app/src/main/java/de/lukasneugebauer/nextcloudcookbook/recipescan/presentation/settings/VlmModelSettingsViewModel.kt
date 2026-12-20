@@ -6,13 +6,19 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import de.lukasneugebauer.nextcloudcookbook.R
 import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
 import de.lukasneugebauer.nextcloudcookbook.core.util.asUiText
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.LocalConfigurationDiagnostics
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmClient
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiConfigurationDiagnostics
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationCheckCatalog
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationTestState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +44,8 @@ data class VlmModelSettingsUiState(
     val openAiModelsError: UiText? = null,
     val openAiSaveError: UiText? = null,
     val openAiStatusMessage: UiText? = null,
+    val openAiTest: VlmConfigurationTestState = VlmConfigurationTestState(),
+    val localTest: VlmConfigurationTestState = VlmConfigurationTestState(),
 )
 
 private data class VlmModelSettingsSnapshot(
@@ -53,6 +61,8 @@ class VlmModelSettingsViewModel
     constructor(
         private val modelRepository: VlmModelRepository,
         private val openAiClient: OpenAiCompatibleVlmClient,
+        private val openAiDiagnostics: OpenAiConfigurationDiagnostics,
+        private val localDiagnostics: LocalConfigurationDiagnostics,
     ) : ViewModel() {
         private val _uiState =
             MutableStateFlow(
@@ -61,6 +71,9 @@ class VlmModelSettingsViewModel
                 ),
             )
         val uiState: StateFlow<VlmModelSettingsUiState> = _uiState.asStateFlow()
+
+        private var openAiTestJob: Job? = null
+        private var localTestJob: Job? = null
 
         init {
             modelRepository.refreshInstalledStates()
@@ -287,5 +300,92 @@ class VlmModelSettingsViewModel
             viewModelScope.launch {
                 modelRepository.activateOpenAiCompatible()
             }
+        }
+
+        fun testOpenAiEndpoint() {
+            if (openAiTestJob?.isActive == true) return
+            val state = _uiState.value
+            val config =
+                OpenAiCompatibleConfig(
+                    baseUrl = state.openAiBaseUrlDraft,
+                    apiKey = state.openAiApiKeyDraft,
+                    modelId = state.openAiModelIdDraft,
+                )
+            _uiState.update {
+                it.copy(
+                    openAiTest =
+                        VlmConfigurationTestState(
+                            isRunning = true,
+                            checks = VlmConfigurationCheckCatalog.pending(VlmConfigurationCheckCatalog.openAiChecks),
+                        ),
+                )
+            }
+            openAiTestJob =
+                viewModelScope.launch {
+                    val finalResults =
+                        openAiDiagnostics.test(config) { checks ->
+                            _uiState.update { current ->
+                                if (!current.openAiTest.isRunning) {
+                                    current
+                                } else {
+                                    current.copy(openAiTest = current.openAiTest.copy(checks = checks))
+                                }
+                            }
+                        }
+                    _uiState.update {
+                        it.copy(
+                            openAiTest =
+                                VlmConfigurationTestState(
+                                    isRunning = false,
+                                    checks = finalResults,
+                                ),
+                        )
+                    }
+                }
+        }
+
+        fun testSelectedLocalModel() {
+            if (localTestJob?.isActive == true) return
+            val spec = VlmModelCatalog.findById(_uiState.value.selectedModelId)
+            _uiState.update {
+                it.copy(
+                    localTest =
+                        VlmConfigurationTestState(
+                            isRunning = true,
+                            checks = VlmConfigurationCheckCatalog.pending(VlmConfigurationCheckCatalog.localChecks),
+                        ),
+                )
+            }
+            localTestJob =
+                viewModelScope.launch {
+                    val finalResults =
+                        localDiagnostics.test(spec) { checks ->
+                            _uiState.update { current ->
+                                if (!current.localTest.isRunning) {
+                                    current
+                                } else {
+                                    current.copy(localTest = current.localTest.copy(checks = checks))
+                                }
+                            }
+                        }
+                    _uiState.update {
+                        it.copy(
+                            localTest =
+                                VlmConfigurationTestState(
+                                    isRunning = false,
+                                    checks = finalResults,
+                                ),
+                        )
+                    }
+                }
+        }
+
+        override fun onCleared() {
+            if (localTestJob?.isActive == true) {
+                LlamaMtmdBridge.cancelInference()
+            }
+            localTestJob?.cancel()
+            openAiTestJob?.cancel()
+            super.onCleared()
         }
     }

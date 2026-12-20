@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -183,6 +184,36 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
     jclass /*clazz*/
 ) {
     g_cancel_requested.store(true, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_nativeGetExecutionBackend(
+    JNIEnv * env,
+    jclass /*clazz*/
+) {
+    // Local inference currently always runs on CPU (n_gpu_layers = 0, mtmd use_gpu = false).
+    std::call_once(g_backend_once, []() {
+        llama_backend_init();
+    });
+
+    std::string info = "CPU";
+    const size_t dev_count = ggml_backend_dev_count();
+    for (size_t i = 0; i < dev_count; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev == nullptr) {
+            continue;
+        }
+        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
+            continue;
+        }
+        const char * name = ggml_backend_dev_name(dev);
+        const char * description = ggml_backend_dev_description(dev);
+        info += "\nGPU\t";
+        info += (name != nullptr ? name : "unknown");
+        info += "\t";
+        info += (description != nullptr ? description : "");
+    }
+    return env->NewStringUTF(info.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL

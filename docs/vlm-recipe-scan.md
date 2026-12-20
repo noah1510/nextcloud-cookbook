@@ -51,6 +51,24 @@ When the OpenAI-compatible API is active in the scanner settings, camera/gallery
   - `ScanRecipeScreen.kt`: Entry point in `RecipeListScreen` TopAppBar; guides users through model download (if needed) → camera/gallery capture → optional Compose crop & rotate (`RecipeCropOverlay`) → cancellable background extraction → pre-filled `RecipeCreateScreen`.
   - `VlmModelSettingsScreen.kt`: Reachable from `SettingsScreen` ("AI recipe scanner") for managing downloaded models, device readiness, and the OpenAI-compatible endpoint URL, API key, and model picker.
 
+## Configuration Tests in the Settings Screen
+
+The AI recipe scanner settings screen (`VlmModelSettingsScreen`) provides built-in diagnostics for the currently active configuration:
+
+- **OpenAI-compatible endpoint test** (`Test endpoint`):
+  1. validates the base URL,
+  2. calls `GET {baseUrl}/models` to confirm the server is reachable and returns an OpenAI-compatible model list,
+  3. verifies the selected model ID exists in that list,
+  4. sends a minimal text chat request to confirm the API key can use the model,
+  5. sends a generated synthetic recipe image with the production prompts and checks that the model accepts `image_url` input and answers with the exact recipe JSON schema.
+  Each check reports the concrete server/network error plus a specific remediation hint.
+- **On-device model test** (`Test model`):
+  1. checks that the native `llama.cpp`/`libmtmd` runtime is bundled,
+  2. checks that the selected model and `mmproj` files are installed,
+  3. loads the model and vision projector,
+  4. reports whether inference executes on CPU or GPU (the current prototype runs on CPU; detected Vulkan GPU backends are listed for transparency),
+  5. runs a short benchmark (512 px test image, 64 generated tokens) and extrapolates the full recipe scan time from load time, area-scaled image encoding time, and measured tokens/s.
+
 ## Building with Native `llama.cpp` (`libmtmd`) Support
 
 By default, Gradle builds cleanly **without** requiring `llama.cpp` sources or the Android NDK (so existing CI and contributors are unaffected). When built without native sources, `BuildConfig.VLM_NATIVE_ENABLED` is `false` and the UI displays an informational banner.

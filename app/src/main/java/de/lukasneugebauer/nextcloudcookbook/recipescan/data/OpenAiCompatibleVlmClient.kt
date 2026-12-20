@@ -25,11 +25,16 @@ import kotlin.coroutines.resumeWithException
 class OpenAiCompatibleApiException(
     message: String,
     val httpCode: Int? = null,
+    val isProtocolError: Boolean = false,
 ) : IOException(message) {
     constructor(
         message: String,
         cause: Throwable,
-    ) : this(message) {
+    ) : this(
+        message = message,
+        httpCode = null,
+        isProtocolError = false,
+    ) {
         initCause(cause)
     }
 }
@@ -91,17 +96,91 @@ class OpenAiCompatibleVlmClient
                 throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
             }
 
+            return executeChatRequest(config = config) { useMaxCompletionTokens, includeTemperature ->
+                buildChatRequestJson(
+                    config = config,
+                    imageBase64 = imageBase64,
+                    useMaxCompletionTokens = useMaxCompletionTokens,
+                    includeTemperature = includeTemperature,
+                )
+            }
+        }
+
+        /**
+         * Sends a minimal text-only chat request to verify that the configured API key
+         * can call the selected model.
+         */
+        suspend fun testTextCompletion(
+            config: OpenAiCompatibleConfig,
+            maxTokens: Int = TEXT_TEST_MAX_TOKENS,
+        ): Result<String> =
+            try {
+                if (!config.isConfigured) {
+                    throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
+                }
+                val content =
+                    executeChatRequest(
+                        config = config,
+                        initialIncludeTemperature = false,
+                    ) { useMaxCompletionTokens, includeTemperature ->
+                        buildTextChatRequestJson(
+                            config = config,
+                            maxTokens = maxTokens,
+                            useMaxCompletionTokens = useMaxCompletionTokens,
+                            includeTemperature = includeTemperature,
+                        )
+                    }
+                Result.success(content)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+
+        /**
+         * Sends the synthetic recipe test image with the production extraction prompts
+         * to verify image input support and schema-compliant response formatting.
+         */
+        suspend fun testVisionRecipeExtraction(
+            config: OpenAiCompatibleConfig,
+            imageBase64: String,
+        ): Result<String> =
+            try {
+                if (!config.isConfigured) {
+                    throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
+                }
+                val content =
+                    executeChatRequest(config = config) { useMaxCompletionTokens, includeTemperature ->
+                        buildChatRequestJson(
+                            config = config,
+                            imageBase64 = imageBase64,
+                            useMaxCompletionTokens = useMaxCompletionTokens,
+                            includeTemperature = includeTemperature,
+                            maxTokens = VISION_TEST_MAX_TOKENS,
+                        )
+                    }
+                Result.success(content)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+
+        fun cancelActiveRequest() {
+            activeCall?.cancel()
+            activeCall = null
+        }
+
+        private suspend fun executeChatRequest(
+            config: OpenAiCompatibleConfig,
+            initialIncludeTemperature: Boolean = true,
+            buildPayload: (useMaxCompletionTokens: Boolean, includeTemperature: Boolean) -> String,
+        ): String {
             var useMaxCompletionTokens = false
-            var includeTemperature = true
+            var includeTemperature = initialIncludeTemperature
             var retryCount = 0
             while (true) {
-                val payload =
-                    buildChatRequestJson(
-                        config = config,
-                        imageBase64 = imageBase64,
-                        useMaxCompletionTokens = useMaxCompletionTokens,
-                        includeTemperature = includeTemperature,
-                    )
+                val payload = buildPayload(useMaxCompletionTokens, includeTemperature)
                 val request =
                     Request
                         .Builder()
@@ -142,11 +221,6 @@ class OpenAiCompatibleVlmClient
 
                 throw buildHttpException(code, body)
             }
-        }
-
-        fun cancelActiveRequest() {
-            activeCall?.cancel()
-            activeCall = null
         }
 
         private suspend fun execute(request: Request): Response {
@@ -215,6 +289,9 @@ class OpenAiCompatibleVlmClient
             private const val DEFAULT_TEMPERATURE = 0.1
             private const val DEFAULT_MAX_TOKENS = 2048
             private const val MAX_ERROR_BODY_CHARS = 300
+            internal const val TEXT_TEST_MAX_TOKENS = 16
+            internal const val VISION_TEST_MAX_TOKENS = 1024
+            internal const val TEXT_TEST_PROMPT = "Reply with OK."
             private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
             internal fun buildChatRequestJson(
@@ -222,6 +299,7 @@ class OpenAiCompatibleVlmClient
                 imageBase64: String,
                 useMaxCompletionTokens: Boolean = false,
                 includeTemperature: Boolean = true,
+                maxTokens: Int = DEFAULT_MAX_TOKENS,
             ): String {
                 val messages = JsonArray()
                 messages.add(
@@ -264,7 +342,36 @@ class OpenAiCompatibleVlmClient
                         }
                         addProperty(
                             if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens",
-                            DEFAULT_MAX_TOKENS,
+                            maxTokens,
+                        )
+                        addProperty("stream", false)
+                        add("messages", messages)
+                    }.toString()
+            }
+
+            internal fun buildTextChatRequestJson(
+                config: OpenAiCompatibleConfig,
+                maxTokens: Int = TEXT_TEST_MAX_TOKENS,
+                useMaxCompletionTokens: Boolean = false,
+                includeTemperature: Boolean = true,
+            ): String {
+                val messages = JsonArray()
+                messages.add(
+                    JsonObject().apply {
+                        addProperty("role", "user")
+                        addProperty("content", TEXT_TEST_PROMPT)
+                    },
+                )
+
+                return JsonObject()
+                    .apply {
+                        addProperty("model", config.modelId.trim())
+                        if (includeTemperature) {
+                            addProperty("temperature", DEFAULT_TEMPERATURE)
+                        }
+                        addProperty(
+                            if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens",
+                            maxTokens,
                         )
                         addProperty("stream", false)
                         add("messages", messages)
@@ -276,10 +383,16 @@ class OpenAiCompatibleVlmClient
                     try {
                         JsonParser.parseString(body)
                     } catch (e: Exception) {
-                        throw OpenAiCompatibleApiException("Endpoint returned a non-JSON model list.", e)
+                        throw OpenAiCompatibleApiException(
+                            message = "Endpoint returned a non-JSON model list.",
+                            isProtocolError = true,
+                        ).apply { initCause(e) }
                     }
                 if (parsed == null || parsed.isJsonNull) {
-                    throw OpenAiCompatibleApiException("Endpoint returned an empty model list.")
+                    throw OpenAiCompatibleApiException(
+                        message = "Endpoint returned an empty model list.",
+                        isProtocolError = true,
+                    )
                 }
 
                 val array =
@@ -295,13 +408,18 @@ class OpenAiCompatibleVlmClient
                         }
                         else -> null
                     } ?: throw OpenAiCompatibleApiException(
-                        extractErrorMessage(body) ?: "Endpoint did not return a model list.",
+                        message = extractErrorMessage(body) ?: "Endpoint did not return a model list.",
+                        isProtocolError = true,
                     )
 
-                return array
-                    .mapNotNull { element -> parseModelId(element) }
-                    .distinct()
-                    .sorted()
+                val ids = array.mapNotNull { element -> parseModelId(element) }.distinct().sorted()
+                if (array.size() > 0 && ids.isEmpty()) {
+                    throw OpenAiCompatibleApiException(
+                        message = "Endpoint model list contained no model IDs.",
+                        isProtocolError = true,
+                    )
+                }
+                return ids
             }
 
             private fun parseModelId(element: JsonElement?): String? {
@@ -324,7 +442,10 @@ class OpenAiCompatibleVlmClient
                     try {
                         JsonParser.parseString(body)
                     } catch (e: Exception) {
-                        throw OpenAiCompatibleApiException("API returned a non-JSON response.", e)
+                        throw OpenAiCompatibleApiException(
+                            message = "API returned a non-JSON response.",
+                            isProtocolError = true,
+                        ).apply { initCause(e) }
                     }
                 if (parsed != null && parsed.isJsonObject) {
                     val root = parsed.asJsonObject
@@ -349,7 +470,10 @@ class OpenAiCompatibleVlmClient
                         throw OpenAiCompatibleApiException(errorMessage)
                     }
                 }
-                throw OpenAiCompatibleApiException("API response did not contain assistant content.")
+                throw OpenAiCompatibleApiException(
+                    message = "API response did not contain assistant content.",
+                    isProtocolError = true,
+                )
             }
 
             private fun extractContentText(element: JsonElement?): String? {

@@ -5,7 +5,7 @@ import com.google.gson.JsonObject
 
 /**
  * JSON Schema for the exact recipe object the scanner expects from an OpenAI-compatible
- * Chat Completions endpoint. Sent as a strict `response_format` so remote models are
+ * Responses API endpoint. Sent as a strict `text.format` schema so remote models are
  * constrained to the same shape that the local GBNF grammar enforces.
  */
 object RecipeResponseSchema {

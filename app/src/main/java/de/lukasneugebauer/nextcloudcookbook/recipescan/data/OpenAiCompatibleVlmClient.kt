@@ -42,7 +42,7 @@ class OpenAiCompatibleApiException(
     }
 }
 
-/** How strictly a chat request constrains the model to structured JSON output. */
+/** How strictly a Responses API request constrains the model to structured JSON output. */
 internal enum class ResponseFormat {
     JSON_SCHEMA,
     JSON_OBJECT,
@@ -60,7 +60,7 @@ internal enum class ResponseFormat {
 /**
  * Minimal client for arbitrary OpenAI-compatible HTTP endpoints:
  * - `GET {baseUrl}/models` to discover selectable model IDs
- * - `POST {baseUrl}/chat/completions` with a base64 image data URL for vision extraction
+ * - `POST {baseUrl}/responses` with a base64 `input_image` data URL for vision extraction
  */
 @Singleton
 class OpenAiCompatibleVlmClient
@@ -114,11 +114,11 @@ class OpenAiCompatibleVlmClient
                 throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
             }
 
-            return executeChatRequest(
+            return executeResponseRequest(
                 config = config,
                 useStructuredOutput = true,
-            ) { _, includeTemperature, responseFormat ->
-                buildChatRequestJson(
+            ) { includeTemperature, responseFormat ->
+                buildResponsesRequestJson(
                     config = config,
                     imageBase64 = imageBase64,
                     includeTemperature = includeTemperature,
@@ -128,7 +128,7 @@ class OpenAiCompatibleVlmClient
         }
 
         /**
-         * Sends a minimal text-only chat request to verify that the configured API key
+         * Sends a minimal text-only Responses API request to verify that the configured API key
          * can call the selected model.
          */
         suspend fun testTextCompletion(
@@ -140,15 +140,14 @@ class OpenAiCompatibleVlmClient
                     throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
                 }
                 val content =
-                    executeChatRequest(
+                    executeResponseRequest(
                         config = config,
                         initialIncludeTemperature = false,
                         allowEmptyContent = true,
-                    ) { useMaxCompletionTokens, includeTemperature, _ ->
-                        buildTextChatRequestJson(
+                    ) { includeTemperature, _ ->
+                        buildTextResponsesRequestJson(
                             config = config,
-                            maxTokens = maxTokens,
-                            useMaxCompletionTokens = useMaxCompletionTokens,
+                            maxOutputTokens = maxTokens,
                             includeTemperature = includeTemperature,
                         )
                     }
@@ -172,11 +171,11 @@ class OpenAiCompatibleVlmClient
                     throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
                 }
                 val content =
-                    executeChatRequest(
+                    executeResponseRequest(
                         config = config,
                         useStructuredOutput = true,
-                    ) { _, includeTemperature, responseFormat ->
-                        buildChatRequestJson(
+                    ) { includeTemperature, responseFormat ->
+                        buildResponsesRequestJson(
                             config = config,
                             imageBase64 = imageBase64,
                             includeTemperature = includeTemperature,
@@ -195,27 +194,25 @@ class OpenAiCompatibleVlmClient
             activeCall = null
         }
 
-        private suspend fun executeChatRequest(
+        private suspend fun executeResponseRequest(
             config: OpenAiCompatibleConfig,
             initialIncludeTemperature: Boolean = true,
             allowEmptyContent: Boolean = false,
             useStructuredOutput: Boolean = false,
             buildPayload: (
-                useMaxCompletionTokens: Boolean,
                 includeTemperature: Boolean,
                 responseFormat: ResponseFormat,
             ) -> String,
         ): String {
-            var useMaxCompletionTokens = false
             var includeTemperature = initialIncludeTemperature
             var responseFormat = if (useStructuredOutput) ResponseFormat.JSON_SCHEMA else ResponseFormat.NONE
             var retryCount = 0
             while (true) {
-                val payload = buildPayload(useMaxCompletionTokens, includeTemperature, responseFormat)
+                val payload = buildPayload(includeTemperature, responseFormat)
                 val request =
                     Request
                         .Builder()
-                        .url(config.chatCompletionsEndpoint)
+                        .url(config.responsesEndpoint)
                         .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                         .applyAuthorization(config.apiKey)
                         .header("Accept", "application/json")
@@ -227,19 +224,12 @@ class OpenAiCompatibleVlmClient
                 val body = response.use { it.body?.string().orEmpty() }
 
                 if (isSuccessful) {
-                    return parseChatCompletionContent(body, allowEmptyContent = allowEmptyContent)
+                    return parseResponsesContent(body, allowEmptyContent = allowEmptyContent)
                 }
 
-                if (code == 400 && retryCount < MAX_CHAT_REQUEST_RETRIES) {
+                if (code == 400 && retryCount < MAX_RESPONSE_REQUEST_RETRIES) {
                     var adjustedPayload = false
                     val lowerError = body.lowercase()
-                    if (!useMaxCompletionTokens &&
-                        lowerError.contains("max_tokens") &&
-                        (lowerError.contains("max_completion_tokens") || lowerError.contains("unsupported"))
-                    ) {
-                        useMaxCompletionTokens = true
-                        adjustedPayload = true
-                    }
                     if (includeTemperature && lowerError.contains("temperature")) {
                         includeTemperature = false
                         adjustedPayload = true
@@ -326,63 +316,85 @@ class OpenAiCompatibleVlmClient
             private const val REMOTE_READ_TIMEOUT_SECONDS = 180L
             private const val DEFAULT_TEMPERATURE = 0.1
             private const val MAX_ERROR_BODY_CHARS = 300
-            private const val MAX_CHAT_REQUEST_RETRIES = 4
+            private const val MAX_RESPONSE_REQUEST_RETRIES = 4
             internal const val TEXT_TEST_MAX_TOKENS = 128
             internal const val TEXT_TEST_PROMPT = "Reply with OK."
             private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-            private fun buildResponseFormat(format: ResponseFormat): JsonObject? =
-                when (format) {
-                    ResponseFormat.JSON_SCHEMA ->
-                        JsonObject().apply {
-                            addProperty("type", "json_schema")
-                            add(
-                                "json_schema",
-                                JsonObject().apply {
-                                    addProperty("name", RecipeResponseSchema.NAME)
-                                    addProperty("strict", true)
-                                    add("schema", RecipeResponseSchema.schema)
-                                },
-                            )
-                        }
-                    ResponseFormat.JSON_OBJECT ->
-                        JsonObject().apply { addProperty("type", "json_object") }
-                    ResponseFormat.NONE -> null
-                }
+            private fun buildTextConfig(format: ResponseFormat): JsonObject? {
+                val formatObj =
+                    when (format) {
+                        ResponseFormat.JSON_SCHEMA ->
+                            JsonObject().apply {
+                                addProperty("type", "json_schema")
+                                addProperty("name", RecipeResponseSchema.NAME)
+                                addProperty("strict", true)
+                                add("schema", RecipeResponseSchema.schema)
+                            }
+                        ResponseFormat.JSON_OBJECT ->
+                            JsonObject().apply { addProperty("type", "json_object") }
+                        ResponseFormat.NONE -> null
+                    } ?: return null
 
-            internal fun buildChatRequestJson(
+                return JsonObject().apply { add("format", formatObj) }
+            }
+
+            internal fun buildResponsesRequestJson(
                 config: OpenAiCompatibleConfig,
                 imageBase64: String,
                 includeTemperature: Boolean = true,
                 responseFormat: ResponseFormat = ResponseFormat.JSON_SCHEMA,
             ): String {
-                val messages = JsonArray()
-                messages.add(
-                    JsonObject().apply {
-                        addProperty("role", "system")
-                        addProperty("content", RecipeJsonGrammar.SYSTEM_PROMPT)
-                    },
-                )
-
                 val userContent = JsonArray()
                 userContent.add(
                     JsonObject().apply {
-                        addProperty("type", "text")
+                        addProperty("type", "input_text")
                         addProperty("text", RecipeJsonGrammar.USER_PROMPT)
                     },
                 )
                 userContent.add(
                     JsonObject().apply {
-                        addProperty("type", "image_url")
-                        add(
-                            "image_url",
-                            JsonObject().apply {
-                                addProperty("url", "data:image/jpeg;base64,$imageBase64")
-                            },
-                        )
+                        addProperty("type", "input_image")
+                        addProperty("image_url", "data:image/jpeg;base64,$imageBase64")
                     },
                 )
-                messages.add(
+
+                val input = JsonArray()
+                input.add(
+                    JsonObject().apply {
+                        addProperty("role", "user")
+                        add("content", userContent)
+                    },
+                )
+
+                return JsonObject()
+                    .apply {
+                        addProperty("model", config.modelId.trim())
+                        addProperty("instructions", RecipeJsonGrammar.SYSTEM_PROMPT)
+                        if (includeTemperature) {
+                            addProperty("temperature", DEFAULT_TEMPERATURE)
+                        }
+                        addProperty("stream", false)
+                        buildTextConfig(responseFormat)?.let { add("text", it) }
+                        add("input", input)
+                    }.toString()
+            }
+
+            internal fun buildTextResponsesRequestJson(
+                config: OpenAiCompatibleConfig,
+                maxOutputTokens: Int = TEXT_TEST_MAX_TOKENS,
+                includeTemperature: Boolean = false,
+            ): String {
+                val userContent = JsonArray()
+                userContent.add(
+                    JsonObject().apply {
+                        addProperty("type", "input_text")
+                        addProperty("text", TEXT_TEST_PROMPT)
+                    },
+                )
+
+                val input = JsonArray()
+                input.add(
                     JsonObject().apply {
                         addProperty("role", "user")
                         add("content", userContent)
@@ -395,38 +407,9 @@ class OpenAiCompatibleVlmClient
                         if (includeTemperature) {
                             addProperty("temperature", DEFAULT_TEMPERATURE)
                         }
+                        addProperty("max_output_tokens", maxOutputTokens)
                         addProperty("stream", false)
-                        buildResponseFormat(responseFormat)?.let { add("response_format", it) }
-                        add("messages", messages)
-                    }.toString()
-            }
-
-            internal fun buildTextChatRequestJson(
-                config: OpenAiCompatibleConfig,
-                maxTokens: Int = TEXT_TEST_MAX_TOKENS,
-                useMaxCompletionTokens: Boolean = false,
-                includeTemperature: Boolean = true,
-            ): String {
-                val messages = JsonArray()
-                messages.add(
-                    JsonObject().apply {
-                        addProperty("role", "user")
-                        addProperty("content", TEXT_TEST_PROMPT)
-                    },
-                )
-
-                return JsonObject()
-                    .apply {
-                        addProperty("model", config.modelId.trim())
-                        if (includeTemperature) {
-                            addProperty("temperature", DEFAULT_TEMPERATURE)
-                        }
-                        addProperty(
-                            if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens",
-                            maxTokens,
-                        )
-                        addProperty("stream", false)
-                        add("messages", messages)
+                        add("input", input)
                     }.toString()
             }
 
@@ -489,7 +472,7 @@ class OpenAiCompatibleVlmClient
                 return null
             }
 
-            internal fun parseChatCompletionContent(
+            internal fun parseResponsesContent(
                 body: String,
                 allowEmptyContent: Boolean = false,
             ): String {
@@ -504,46 +487,83 @@ class OpenAiCompatibleVlmClient
                     }
                 if (parsed != null && parsed.isJsonObject) {
                     val root = parsed.asJsonObject
-                    val choices = root.get("choices")
-                    if (choices != null && choices.isJsonArray) {
-                        val firstChoice = choices.asJsonArray.firstOrNull()
-                        if (firstChoice != null && firstChoice.isJsonObject) {
-                            val choice = firstChoice.asJsonObject
-                            val message = choice.get("message")
-                            if (message != null && message.isJsonObject) {
-                                val messageObj = message.asJsonObject
-                                val text = extractContentText(messageObj.get("content"))
-                                if (!text.isNullOrBlank()) return text
-                                val refusal = messageObj.get("refusal")
-                                if (refusal != null && refusal.isJsonPrimitive && refusal.asString.isNotBlank()) {
-                                    throw OpenAiCompatibleApiException("Model refused to extract the recipe: ${refusal.asString}")
-                                }
-                                val finishReason =
-                                    choice
-                                        .get("finish_reason")
-                                        ?.takeIf { it.isJsonPrimitive }
+                    val output = root.get("output")
+                    val outputTextField =
+                        root
+                            .get("output_text")
+                            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                            ?.asString
+                    val isResponseObject =
+                        root
+                            .get("object")
+                            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                            ?.asString == "response"
+                    val hasResponsesEnvelope =
+                        (output != null && output.isJsonArray) || isResponseObject || outputTextField != null
+
+                    var refusalText: String? = null
+                    if (output != null && output.isJsonArray) {
+                        val collected = StringBuilder()
+                        output.asJsonArray.forEach { item ->
+                            if (item != null && item.isJsonObject) {
+                                val itemObj = item.asJsonObject
+                                val itemType =
+                                    itemObj
+                                        .get("type")
+                                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
                                         ?.asString
-                                // A structurally valid Chat Completions response with no text means
-                                // the model was called successfully. Reasoning models can finish
-                                // without a visible answer; that is not evidence of a non-OpenAI
-                                // endpoint or an invalid API key.
-                                if (allowEmptyContent) return ""
-                                throw OpenAiCompatibleApiException(
-                                    message =
-                                        if (finishReason == "length") {
-                                            "Model returned no text: the response length limit was reached before the answer."
-                                        } else {
-                                            "Model returned no text: the response contained no assistant content."
-                                        },
-                                    isEmptyContent = true,
-                                    finishReason = finishReason,
-                                )
+                                if (itemType == null || itemType == "message") {
+                                    val content = itemObj.get("content")
+                                    val extracted = extractOutputContentText(content)
+                                    if (extracted != null) {
+                                        collected.append(extracted)
+                                    }
+                                    if (refusalText == null) {
+                                        refusalText = extractOutputRefusalText(content)
+                                    }
+                                }
                             }
                         }
+                        if (collected.toString().isNotBlank()) {
+                            return collected.toString()
+                        }
                     }
+
+                    if (!outputTextField.isNullOrBlank()) {
+                        return outputTextField
+                    }
+                    if (!refusalText.isNullOrBlank()) {
+                        throw OpenAiCompatibleApiException("Model refused to extract the recipe: $refusalText")
+                    }
+
                     val errorMessage = extractErrorMessage(body)
                     if (!errorMessage.isNullOrBlank()) {
                         throw OpenAiCompatibleApiException(errorMessage)
+                    }
+
+                    if (hasResponsesEnvelope) {
+                        val finishReason =
+                            root
+                                .get("incomplete_details")
+                                ?.takeIf { it.isJsonObject }
+                                ?.asJsonObject
+                                ?.get("reason")
+                                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                ?.asString
+                        // A structurally valid Responses API payload with no text means the model
+                        // was called successfully. Reasoning models can finish without a visible
+                        // answer; that is not evidence of a non-OpenAI endpoint or an invalid key.
+                        if (allowEmptyContent) return ""
+                        throw OpenAiCompatibleApiException(
+                            message =
+                                if (finishReason == "max_output_tokens") {
+                                    "Model returned no text: the response length limit was reached before the answer."
+                                } else {
+                                    "Model returned no text: the response contained no assistant content."
+                                },
+                            isEmptyContent = true,
+                            finishReason = finishReason,
+                        )
                     }
                 }
                 throw OpenAiCompatibleApiException(
@@ -552,7 +572,7 @@ class OpenAiCompatibleVlmClient
                 )
             }
 
-            private fun extractContentText(element: JsonElement?): String? {
+            private fun extractOutputContentText(element: JsonElement?): String? {
                 if (element == null || element.isJsonNull) return null
                 if (element.isJsonPrimitive && element.asJsonPrimitive.isString) {
                     return element.asString
@@ -565,8 +585,20 @@ class OpenAiCompatibleVlmClient
                             } else if (part.isJsonPrimitive && part.asJsonPrimitive.isString) {
                                 part.asString
                             } else if (part.isJsonObject) {
-                                val text = part.asJsonObject.get("text")
-                                if (text != null && text.isJsonPrimitive) text.asString else null
+                                val obj = part.asJsonObject
+                                val partType =
+                                    obj
+                                        .get("type")
+                                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                        ?.asString
+                                if (partType == null || partType == "output_text" || partType == "text") {
+                                    obj
+                                        .get("text")
+                                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                        ?.asString
+                                } else {
+                                    null
+                                }
                             } else {
                                 null
                             }
@@ -574,10 +606,43 @@ class OpenAiCompatibleVlmClient
                         .takeIf { it.isNotBlank() }
                 }
                 if (element.isJsonObject) {
-                    val text = element.asJsonObject.get("text")
-                    if (text != null && text.isJsonPrimitive) return text.asString
+                    val obj = element.asJsonObject
+                    return obj
+                        .get("text")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString
                 }
                 return null
+            }
+
+            private fun extractOutputRefusalText(element: JsonElement?): String? {
+                if (element == null || !element.isJsonArray) return null
+                return element.asJsonArray.firstNotNullOfOrNull { part ->
+                    if (part == null || !part.isJsonObject) {
+                        null
+                    } else {
+                        val obj = part.asJsonObject
+                        val partType =
+                            obj
+                                .get("type")
+                                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                ?.asString
+                        if (partType == "refusal") {
+                            obj
+                                .get("refusal")
+                                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                ?.asString
+                                ?.takeIf { it.isNotBlank() }
+                                ?: obj
+                                    .get("text")
+                                    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                                    ?.asString
+                                    ?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                    }
+                }
             }
 
             internal fun extractErrorMessage(body: String): String? {

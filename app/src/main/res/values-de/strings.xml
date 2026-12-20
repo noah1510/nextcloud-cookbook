@@ -227,7 +227,7 @@
     <string name="vlm_settings_status_active">Aktiv</string>
     <string name="vlm_settings_license_label">Lizenz: %1$s</string>
     <string name="vlm_settings_openai_section">OpenAI-kompatible API</string>
-    <string name="vlm_settings_openai_description">Verbinde einen beliebigen Server, der die OpenAI Chat Completions API mit Bildunterstützung bereitstellt. Wenn ausgewählt, werden Rezeptfotos zur Extraktion an diesen Endpunkt hochgeladen.</string>
+    <string name="vlm_settings_openai_description">Verbinde einen beliebigen Server, der die OpenAI Responses API mit Bildunterstützung bereitstellt. Wenn ausgewählt, werden Rezeptfotos zur Extraktion an diesen Endpunkt hochgeladen.</string>
     <string name="vlm_settings_openai_base_url_label">Basis-URL des Endpunkts</string>
     <string name="vlm_settings_openai_base_url_placeholder">https://api.openai.com/v1</string>
     <string name="vlm_settings_openai_base_url_hint">Beispiele: https://api.openai.com/v1, http://192.168.1.10:1234/v1</string>

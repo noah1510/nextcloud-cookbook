@@ -24,6 +24,10 @@ class OpenAiCompatibleConfigTest {
         )
         assertEquals(
             "https://openrouter.ai/api/v1",
+            OpenAiCompatibleConfig.normalizeBaseUrl("https://openrouter.ai/api/v1/responses"),
+        )
+        assertEquals(
+            "https://openrouter.ai/api/v1",
             OpenAiCompatibleConfig.normalizeBaseUrl("https://openrouter.ai/api/v1/chat/completions"),
         )
         assertEquals(
@@ -52,7 +56,7 @@ class OpenAiCompatibleConfigTest {
             )
         assertTrue(config.isConfigured)
         assertEquals("https://api.openai.com/v1/models", config.modelsEndpoint)
-        assertEquals("https://api.openai.com/v1/chat/completions", config.chatCompletionsEndpoint)
+        assertEquals("https://api.openai.com/v1/responses", config.responsesEndpoint)
         assertFalse(config.copy(modelId = "").isConfigured)
         assertFalse(config.copy(baseUrl = "").isConfigured)
     }
@@ -82,55 +86,91 @@ class OpenAiCompatibleConfigTest {
     }
 
     @Test
-    fun `parses chat completion content as string or content parts`() {
-        val stringContent =
+    fun `parses responses api output text parts and top level output_text`() {
+        val outputArrayResponse =
             """
             {
-              "choices": [
-                {"message": {"role": "assistant", "content": "{\"name\":\"Soup\"}"}}
-              ]
-            }
-            """.trimIndent()
-        assertEquals(
-            "{\"name\":\"Soup\"}",
-            OpenAiCompatibleVlmClient.parseChatCompletionContent(stringContent),
-        )
-
-        val partsContent =
-            """
-            {
-              "choices": [
+              "id": "resp_123",
+              "object": "response",
+              "output": [
+                {"type": "reasoning", "id": "rs_1", "summary": []},
                 {
-                  "message": {
-                    "role": "assistant",
-                    "content": [
-                      {"type": "text", "text": "{\"name\":"},
-                      {"type": "text", "text": "\"Soup\"}"}
-                    ]
-                  }
+                  "type": "message",
+                  "role": "assistant",
+                  "content": [
+                    {"type": "output_text", "text": "{\"name\":"},
+                    {"type": "output_text", "text": "\"Soup\"}"}
+                  ]
                 }
               ]
             }
             """.trimIndent()
         assertEquals(
             "{\"name\":\"Soup\"}",
-            OpenAiCompatibleVlmClient.parseChatCompletionContent(partsContent),
+            OpenAiCompatibleVlmClient.parseResponsesContent(outputArrayResponse),
         )
+
+        val topLevelOutputTextResponse =
+            """
+            {
+              "id": "resp_456",
+              "object": "response",
+              "output_text": "{\"name\":\"Soup\"}"
+            }
+            """.trimIndent()
+        assertEquals(
+            "{\"name\":\"Soup\"}",
+            OpenAiCompatibleVlmClient.parseResponsesContent(topLevelOutputTextResponse),
+        )
+    }
+
+    @Test
+    fun `surfaces refusal messages from responses api output`() {
+        val refusalResponse =
+            """
+            {
+              "id": "resp_refusal",
+              "object": "response",
+              "output": [
+                {
+                  "type": "message",
+                  "role": "assistant",
+                  "content": [
+                    {"type": "refusal", "refusal": "Cannot process image"}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val exception =
+            assertThrows(OpenAiCompatibleApiException::class.java) {
+                OpenAiCompatibleVlmClient.parseResponsesContent(refusalResponse)
+            }
+        assertEquals("Model refused to extract the recipe: Cannot process image", exception.message)
     }
 
     @Test
     fun `surfaces api error messages from failed responses`() {
         val exception =
             assertThrows(OpenAiCompatibleApiException::class.java) {
-                OpenAiCompatibleVlmClient.parseChatCompletionContent(
+                OpenAiCompatibleVlmClient.parseResponsesContent(
                     """{"error":{"message":"Incorrect API key provided"}}""",
                 )
             }
         assertEquals("Incorrect API key provided", exception.message)
+
+        val envelopeErrorException =
+            assertThrows(OpenAiCompatibleApiException::class.java) {
+                OpenAiCompatibleVlmClient.parseResponsesContent(
+                    """{"object":"response","output":[],"error":{"message":"Model error"}}""",
+                )
+            }
+        assertEquals("Model error", envelopeErrorException.message)
     }
 
     @Test
-    fun `builds a text-only chat payload for API key validation`() {
+    fun `builds a text-only responses payload for API key validation`() {
         val config =
             OpenAiCompatibleConfig(
                 baseUrl = "https://api.openai.com",
@@ -138,24 +178,28 @@ class OpenAiCompatibleConfigTest {
                 modelId = "gpt-4o-mini",
             )
         val payload =
-            OpenAiCompatibleVlmClient.buildTextChatRequestJson(
+            OpenAiCompatibleVlmClient.buildTextResponsesRequestJson(
                 config = config,
-                maxTokens = 16,
+                maxOutputTokens = 16,
                 includeTemperature = false,
             )
         val root = JsonParser.parseString(payload).asJsonObject
 
         assertEquals("gpt-4o-mini", root.get("model").asString)
-        assertEquals(16, root.get("max_tokens").asInt)
+        assertEquals(16, root.get("max_output_tokens").asInt)
+        assertFalse(root.has("max_tokens"))
         assertFalse(root.has("temperature"))
         assertFalse(root.get("stream").asBoolean)
-        val message = root.getAsJsonArray("messages").single().asJsonObject
+
+        val message = root.getAsJsonArray("input").single().asJsonObject
         assertEquals("user", message.get("role").asString)
-        assertEquals(OpenAiCompatibleVlmClient.TEXT_TEST_PROMPT, message.get("content").asString)
+        val contentPart = message.getAsJsonArray("content").single().asJsonObject
+        assertEquals("input_text", contentPart.get("type").asString)
+        assertEquals(OpenAiCompatibleVlmClient.TEXT_TEST_PROMPT, contentPart.get("text").asString)
     }
 
     @Test
-    fun `builds a vision chat payload with strict structured output and no token limit`() {
+    fun `builds a vision responses payload with strict structured output and no token limit`() {
         val config =
             OpenAiCompatibleConfig(
                 baseUrl = "https://api.openai.com",
@@ -163,7 +207,7 @@ class OpenAiCompatibleConfigTest {
                 modelId = "  gpt-4o-mini  ",
             )
         val payload =
-            OpenAiCompatibleVlmClient.buildChatRequestJson(
+            OpenAiCompatibleVlmClient.buildResponsesRequestJson(
                 config = config,
                 imageBase64 = "QUJD",
                 includeTemperature = false,
@@ -171,34 +215,30 @@ class OpenAiCompatibleConfigTest {
         val root = JsonParser.parseString(payload).asJsonObject
 
         assertEquals("gpt-4o-mini", root.get("model").asString)
+        assertTrue(root.get("instructions").asString.isNotBlank())
         assertFalse(root.has("temperature"))
+        assertFalse(root.has("max_output_tokens"))
         assertFalse(root.has("max_tokens"))
         assertFalse(root.has("max_completion_tokens"))
         assertFalse(root.get("stream").asBoolean)
 
-        val responseFormat = root.getAsJsonObject("response_format")
-        assertEquals("json_schema", responseFormat.get("type").asString)
-        val jsonSchema = responseFormat.getAsJsonObject("json_schema")
-        assertEquals("recipe", jsonSchema.get("name").asString)
-        assertTrue(jsonSchema.get("strict").asBoolean)
+        val textFormat = root.getAsJsonObject("text").getAsJsonObject("format")
+        assertEquals("json_schema", textFormat.get("type").asString)
+        assertEquals("recipe", textFormat.get("name").asString)
+        assertTrue(textFormat.get("strict").asBoolean)
+        assertTrue(textFormat.has("schema"))
 
-        val messages = root.getAsJsonArray("messages")
-        val systemMessage = messages.get(0).asJsonObject
-        assertEquals("system", systemMessage.get("role").asString)
-
-        val userMessage = messages.get(1).asJsonObject
+        val userMessage = root.getAsJsonArray("input").single().asJsonObject
+        assertEquals("user", userMessage.get("role").asString)
         val userContent = userMessage.getAsJsonArray("content")
         val textPart = userContent.get(0).asJsonObject
-        assertEquals("text", textPart.get("type").asString)
+        assertEquals("input_text", textPart.get("type").asString)
 
         val imagePart = userContent.get(1).asJsonObject
-        assertEquals("image_url", imagePart.get("type").asString)
+        assertEquals("input_image", imagePart.get("type").asString)
         assertEquals(
             "data:image/jpeg;base64,QUJD",
-            imagePart
-                .getAsJsonObject("image_url")
-                .get("url")
-                .asString,
+            imagePart.get("image_url").asString,
         )
     }
 
@@ -233,7 +273,7 @@ class OpenAiCompatibleConfigTest {
     }
 
     @Test
-    fun `builds simpler response formats when an endpoint rejects structured output`() {
+    fun `builds simpler text formats when an endpoint rejects structured output`() {
         val config =
             OpenAiCompatibleConfig(
                 baseUrl = "https://api.openai.com",
@@ -242,7 +282,7 @@ class OpenAiCompatibleConfigTest {
             )
 
         val jsonObjectPayload =
-            OpenAiCompatibleVlmClient.buildChatRequestJson(
+            OpenAiCompatibleVlmClient.buildResponsesRequestJson(
                 config = config,
                 imageBase64 = "QUJD",
                 responseFormat = ResponseFormat.JSON_OBJECT,
@@ -250,16 +290,20 @@ class OpenAiCompatibleConfigTest {
         val jsonObjectRoot = JsonParser.parseString(jsonObjectPayload).asJsonObject
         assertEquals(
             "json_object",
-            jsonObjectRoot.getAsJsonObject("response_format").get("type").asString,
+            jsonObjectRoot
+                .getAsJsonObject("text")
+                .getAsJsonObject("format")
+                .get("type")
+                .asString,
         )
 
         val plainPayload =
-            OpenAiCompatibleVlmClient.buildChatRequestJson(
+            OpenAiCompatibleVlmClient.buildResponsesRequestJson(
                 config = config,
                 imageBase64 = "QUJD",
                 responseFormat = ResponseFormat.NONE,
             )
-        assertFalse(JsonParser.parseString(plainPayload).asJsonObject.has("response_format"))
+        assertFalse(JsonParser.parseString(plainPayload).asJsonObject.has("text"))
     }
 
     @Test
@@ -267,21 +311,19 @@ class OpenAiCompatibleConfigTest {
         val reasoningOnlyResponse =
             """
             {
-              "id": "chatcmpl-test",
-              "object": "chat.completion",
-              "choices": [
-                {
-                  "index": 0,
-                  "message": {"role": "assistant", "content": null, "reasoning": "thinking"},
-                  "finish_reason": "length"
-                }
+              "id": "resp_test",
+              "object": "response",
+              "status": "incomplete",
+              "incomplete_details": {"reason": "max_output_tokens"},
+              "output": [
+                {"type": "reasoning", "id": "rs_1", "summary": []}
               ]
             }
             """.trimIndent()
 
         assertEquals(
             "",
-            OpenAiCompatibleVlmClient.parseChatCompletionContent(
+            OpenAiCompatibleVlmClient.parseResponsesContent(
                 reasoningOnlyResponse,
                 allowEmptyContent = true,
             ),
@@ -289,19 +331,19 @@ class OpenAiCompatibleConfigTest {
 
         val exception =
             assertThrows(OpenAiCompatibleApiException::class.java) {
-                OpenAiCompatibleVlmClient.parseChatCompletionContent(reasoningOnlyResponse)
+                OpenAiCompatibleVlmClient.parseResponsesContent(reasoningOnlyResponse)
             }
         assertFalse(exception.isProtocolError)
         assertTrue(exception.isEmptyContent)
-        assertEquals("length", exception.finishReason)
+        assertEquals("max_output_tokens", exception.finishReason)
         assertTrue(exception.message.orEmpty().contains("no text"))
     }
 
     @Test
-    fun `keeps non chat completion responses classified as protocol errors`() {
+    fun `keeps non responses api payloads classified as protocol errors`() {
         val exception =
             assertThrows(OpenAiCompatibleApiException::class.java) {
-                OpenAiCompatibleVlmClient.parseChatCompletionContent("""{"unexpected":"payload"}""")
+                OpenAiCompatibleVlmClient.parseResponsesContent("""{"unexpected":"payload"}""")
             }
         assertTrue(exception.isProtocolError)
         assertFalse(exception.isEmptyContent)

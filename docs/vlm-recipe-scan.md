@@ -24,13 +24,13 @@ Both models are downloaded directly from official Liquid AI Hugging Face reposit
 
 ## OpenAI-Compatible API (Optional)
 
-In addition to local models, users can configure any OpenAI-compatible Chat Completions endpoint with vision support:
+In addition to local models, users can configure any OpenAI-compatible Responses API endpoint with vision support:
 
-- **Endpoint base URL** (for example `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, or a local server such as `http://192.168.1.10:1234/v1`). Bare host URLs default to `/v1`, and pasted `/models` or `/chat/completions` suffixes are normalized.
+- **Endpoint base URL** (for example `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, or a local server such as `http://192.168.1.10:1234/v1`). Bare host URLs default to `/v1`, and pasted `/models`, `/responses`, or `/chat/completions` suffixes are normalized.
 - **API key** (optional for local servers; sent as `Authorization: Bearer <key>`).
 - **Model**: entered manually or loaded from `GET {baseUrl}/models` and selected from a list.
 
-When the OpenAI-compatible API is active in the scanner settings, camera/gallery photos are cropped/rotated/resized and JPEG-encoded locally, then uploaded as a base64 `image_url` data URL to `POST {baseUrl}/chat/completions` with the same extraction prompt. The request has no output token limit and asks for a strict JSON Schema via `response_format` (`RecipeResponseSchema.kt`) so the model is constrained to the exact recipe fields. Endpoints that reject strict structured output are retried with JSON mode and then without `response_format`; responses are still validated by the existing resilient `ScannedRecipeParser`. Selecting an on-device model switches back to local inference. Photos are only sent to the configured endpoint when this option is explicitly selected.
+When the OpenAI-compatible API is active in the scanner settings, camera/gallery photos are cropped/rotated/resized and JPEG-encoded locally, then uploaded as a base64 `input_image` data URL to `POST {baseUrl}/responses` with the same extraction prompt (`instructions` + user `input`). The request has no output token limit and asks for a strict JSON Schema via `text.format` (`RecipeResponseSchema.kt`) so the model is constrained to the exact recipe fields. Endpoints that reject strict structured output are retried with JSON mode and then without `text.format`; responses are still validated by the existing resilient `ScannedRecipeParser`. Selecting an on-device model switches back to local inference. Photos are only sent to the configured endpoint when this option is explicitly selected.
 
 ## Architecture Overview
 
@@ -41,7 +41,7 @@ When the OpenAI-compatible API is active in the scanner settings, camera/gallery
   - `ScannedRecipeParser.kt`: Resilient JSON extractor/normalizer (handles `<think>...</think>`, code fences, ISO-8601 & localized durations like `1 Std. 45 Min.`, serving ranges, and list prefix cleanup).
   - `ScannedRecipeMapper.kt`: Maps `ScannedRecipeDraft` to `RecipeDto` and `DurationComponents` for `RecipeCreateViewModel`.
 - **Data (`recipescan/data/`)**
-  - `OpenAiCompatibleVlmClient.kt`: OkHttp + Gson client for `GET /models` and vision `POST /chat/completions` with cancelable async calls and OpenAI error extraction.
+  - `OpenAiCompatibleVlmClient.kt`: OkHttp + Gson client for `GET /models` and vision `POST /responses` with cancelable async calls and OpenAI error extraction.
   - `OpenAiVlmRecipeExtractor.kt` / `RoutingVlmRecipeExtractor.kt`: Routes extraction to local llama.cpp or the configured remote endpoint.
   - `VlmModelRepository.kt`: Resumable OkHttp streaming downloads, SHA-256 verification, `StatFs` storage checks, `ActivityManager` RAM checks, model selection, deletion, and OpenAI-compatible preference storage.
   - `VlmImagePreprocessor.kt`: EXIF orientation fix, optional 90° rotation and normalized crop, aspect-preserving downscaling (max 1024 px longest side), and RGB24 packing for `mtmd_bitmap_init`.
@@ -59,8 +59,8 @@ The AI recipe scanner settings screen (`VlmModelSettingsScreen`) provides built-
   1. validates the base URL,
   2. calls `GET {baseUrl}/models` to confirm the server is reachable and returns an OpenAI-compatible model list,
   3. verifies the selected model ID exists in that list,
-  4. sends a minimal text chat request to confirm the API key can use the model,
-  5. sends a generated synthetic recipe image with the production prompts and checks that the model accepts `image_url` input and answers with the exact recipe JSON schema.
+  4. sends a minimal text Responses API request to confirm the API key can use the model,
+  5. sends a generated synthetic recipe image with the production prompts and checks that the model accepts `input_image` input and answers with the exact recipe JSON schema.
   Each check reports the concrete server/network error plus a specific remediation hint.
 - **On-device model test** (`Test model`):
   1. checks that the native `llama.cpp`/`libmtmd` runtime is bundled,

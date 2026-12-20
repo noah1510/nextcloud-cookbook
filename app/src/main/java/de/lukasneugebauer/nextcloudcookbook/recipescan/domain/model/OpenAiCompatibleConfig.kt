@@ -3,7 +3,7 @@ package de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model
 import java.net.URI
 
 /**
- * Settings for any OpenAI-compatible Chat Completions API endpoint that supports image input.
+ * Settings for any OpenAI-compatible Responses API endpoint that supports image input.
  * The base URL is stored as entered by the user and normalized before API requests are built.
  */
 data class OpenAiCompatibleConfig(
@@ -23,13 +23,13 @@ data class OpenAiCompatibleConfig(
     val modelsEndpoint: String
         get() = "$normalizedBaseUrl/models"
 
-    val chatCompletionsEndpoint: String
-        get() = "$normalizedBaseUrl/chat/completions"
+    val responsesEndpoint: String
+        get() = "$normalizedBaseUrl/responses"
 
     companion object {
         private const val DEFAULT_API_PATH = "/v1"
 
-        private val endpointSuffixes = listOf("/chat/completions", "/models")
+        private val endpointSuffixes = listOf("/responses", "/chat/completions", "/models")
 
         fun normalizeBaseUrl(raw: String): String {
             var url = raw.trim()

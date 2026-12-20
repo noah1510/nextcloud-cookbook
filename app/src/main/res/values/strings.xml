@@ -228,7 +228,7 @@
     <string name="vlm_settings_status_active">Active</string>
     <string name="vlm_settings_license_label">License: %1$s</string>
     <string name="vlm_settings_openai_section">OpenAI-compatible API</string>
-    <string name="vlm_settings_openai_description">Connect any server that implements the OpenAI Chat Completions API with vision support. When selected, recipe photos are uploaded to this endpoint for extraction.</string>
+    <string name="vlm_settings_openai_description">Connect any server that implements the OpenAI Responses API with vision support. When selected, recipe photos are uploaded to this endpoint for extraction.</string>
     <string name="vlm_settings_openai_base_url_label">Endpoint base URL</string>
     <string name="vlm_settings_openai_base_url_placeholder">https://api.openai.com/v1</string>
     <string name="vlm_settings_openai_base_url_hint">Examples: https://api.openai.com/v1, http://192.168.1.10:1234/v1</string>
@@ -288,13 +288,13 @@
     <string name="vlm_test_openai_fix_key_auth">The API key was rejected (HTTP 401/403). Check that the key is correct, not expired, and has access to this model or project.</string>
     <string name="vlm_test_openai_fix_key_quota">The API key is valid but the quota or rate limit was reached (HTTP 429). Check billing or quota, or wait and retry.</string>
     <string name="vlm_test_openai_fix_key_model_access">The API key cannot use this model (the server reported that the model is unknown or not permitted). Choose an allowed model or update the permissions of the key.</string>
-    <string name="vlm_test_openai_fix_chat_request">The endpoint rejected the chat request. Make sure it implements POST /chat/completions for the selected model.</string>
+    <string name="vlm_test_openai_fix_chat_request">The endpoint rejected the request. Make sure it implements POST /responses for the selected model.</string>
     <string name="vlm_test_openai_fix_key_empty_content">The model accepted the request but returned no text. The API key works; pick a model that answers within the response length limit or increase that limit on the server.</string>
-    <string name="vlm_test_openai_fix_protocol">The server returned a response that is not an OpenAI Chat Completions response. Verify the base URL and the OpenAI compatibility of the endpoint.</string>
+    <string name="vlm_test_openai_fix_protocol">The server returned a response that is not an OpenAI Responses API response. Verify the base URL and the OpenAI compatibility of the endpoint.</string>
     <string name="vlm_test_openai_vision_ok">The model processed the test image and returned valid recipe JSON matching the required schema.</string>
     <string name="vlm_test_openai_fix_vision_not_supported">The model cannot process images. Select a vision-capable model (for example gpt-4o-mini or gpt-4o) or check that image input is enabled on the server.</string>
     <string name="vlm_test_openai_fix_vision_refused">The model refused the test image request. Try a model that supports recipe extraction from images.</string>
-    <string name="vlm_test_openai_fix_vision_rejected">The vision request was rejected. Check the server logs and that the model supports image_url content parts.</string>
+    <string name="vlm_test_openai_fix_vision_rejected">The vision request was rejected. Check the server logs and that the model supports input_image content parts.</string>
     <string name="vlm_test_openai_fix_vision_generic">The image test failed. Check the error details above and whether the selected model supports OpenAI vision requests.</string>
     <string name="vlm_test_openai_fix_vision_format">The model answered, but not with the required recipe JSON schema. Use a vision-capable chat model that follows instructions reliably.</string>
     <string name="vlm_test_openai_fix_vision_empty">The model returned the correct JSON structure, but did not extract the recipe from the test image. Use a vision-capable model or check that the endpoint processes images (not just text).</string>

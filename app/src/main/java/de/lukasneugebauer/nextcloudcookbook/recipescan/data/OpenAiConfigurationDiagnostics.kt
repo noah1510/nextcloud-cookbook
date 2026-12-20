@@ -364,7 +364,8 @@ class OpenAiConfigurationDiagnostics
                     lowerMessage.contains("vision") ||
                     lowerMessage.contains("multimodal") ||
                     lowerMessage.contains("multi-modal") ||
-                    lowerMessage.contains("image_url")
+                    lowerMessage.contains("image_url") ||
+                    lowerMessage.contains("input_image")
             val mentionsUnsupported =
                 lowerMessage.contains("not support") ||
                     lowerMessage.contains("unsupported") ||

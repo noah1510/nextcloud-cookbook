@@ -426,10 +426,22 @@ ExtractionAttemptResult run_extraction_attempt(
         const uint32_t safe_ctx = static_cast<uint32_t>(std::max<int32_t>(1024, cfg.n_ctx));
         const uint32_t batch_size = 1024;
 
+        auto check_cancelled = [&](const char * stage_message) -> bool {
+            if (!g_cancel_requested.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            cleanup();
+            result.error_message = stage_message;
+            return true;
+        };
+
         // 1. Load language model GGUF (0% -> 75% of model-load progress bar)
         cb_ctx.progress_offset = 0.0f;
         cb_ctx.progress_scale = 0.75f;
         notify_stage(cb_ctx, kStageLoadingModel, 0.0f, 0, "");
+        if (check_cancelled("Inference cancelled before loading model.")) {
+            return result;
+        }
 
         ggml_backend_dev_t cpu_only_devices[1] = {nullptr};
         llama_model_params mparams = llama_model_default_params();
@@ -454,6 +466,9 @@ ExtractionAttemptResult run_extraction_attempt(
             }
             return result;
         }
+        if (check_cancelled("Inference cancelled after loading model.")) {
+            return result;
+        }
 
         // 2. Initialize llama context
         llama_context_params cparams = llama_context_default_params();
@@ -476,6 +491,9 @@ ExtractionAttemptResult run_extraction_attempt(
                 result.can_fallback_to_cpu = use_gpu;
                 result.error_message = append_native_log_detail("Failed to allocate llama context (device may be low on RAM).");
             }
+            return result;
+        }
+        if (check_cancelled("Inference cancelled before loading vision projector.")) {
             return result;
         }
 
@@ -528,6 +546,9 @@ ExtractionAttemptResult run_extraction_attempt(
             }
             return result;
         }
+        if (check_cancelled("Inference cancelled after loading vision projector.")) {
+            return result;
+        }
 
         if (!mtmd_support_vision(mctx)) {
             cleanup();
@@ -578,6 +599,9 @@ ExtractionAttemptResult run_extraction_attempt(
             result.error_message = append_native_log_detail("mtmd_tokenize failed with code " + std::to_string(tok_res));
             return result;
         }
+        if (check_cancelled("Inference cancelled before image encoding.")) {
+            return result;
+        }
 
         llama_pos n_past = 0;
         const int32_t eval_res = mtmd_helper_eval_chunks(
@@ -598,6 +622,9 @@ ExtractionAttemptResult run_extraction_attempt(
                 result.can_fallback_to_cpu = use_gpu;
                 result.error_message = append_native_log_detail("mtmd_helper_eval_chunks failed with code " + std::to_string(eval_res));
             }
+            return result;
+        }
+        if (check_cancelled("Inference cancelled after image encoding.")) {
             return result;
         }
 

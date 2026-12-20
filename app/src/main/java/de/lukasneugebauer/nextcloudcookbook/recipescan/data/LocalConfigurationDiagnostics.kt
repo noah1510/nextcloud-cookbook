@@ -13,6 +13,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonG
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -181,6 +182,7 @@ class LocalConfigurationDiagnostics
                 }
 
                 try {
+                    coroutineContext.ensureActive()
                     LlamaMtmdBridge.extractRecipeJson(
                         modelPath = paths.modelPath,
                         mmprojPath = paths.mmprojPath,
@@ -207,6 +209,10 @@ class LocalConfigurationDiagnostics
                                     tokensGenerated: Int,
                                     tokenPiece: String,
                                 ) {
+                                    if (!coroutineContext.isActive) {
+                                        LlamaMtmdBridge.cancelInference()
+                                        return
+                                    }
                                     val now = System.nanoTime()
                                     when (stage) {
                                         LlamaMtmdBridge.STAGE_LOADING_MODEL -> {

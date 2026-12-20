@@ -1,0 +1,238 @@
+package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
+
+import de.lukasneugebauer.nextcloudcookbook.R
+import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.LocalConfigurationDiagnostics
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmClient
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiConfigurationDiagnostics
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckId
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResult
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.stub
+import org.mockito.kotlin.whenever
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VlmModelSettingsViewModelUnitTest {
+    private lateinit var modelRepository: VlmModelRepository
+    private lateinit var openAiClient: OpenAiCompatibleVlmClient
+    private lateinit var openAiDiagnostics: OpenAiConfigurationDiagnostics
+    private lateinit var localDiagnostics: LocalConfigurationDiagnostics
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(StandardTestDispatcher())
+
+        modelRepository = mock()
+        openAiClient = mock()
+        openAiDiagnostics = mock()
+        localDiagnostics = mock()
+
+        whenever(modelRepository.getDeviceCapabilityInfo()).thenReturn(
+            DeviceCapabilityInfo(
+                totalRamBytes = 8L * 1024 * 1024 * 1024,
+                availableRamBytes = 4L * 1024 * 1024 * 1024,
+                availableStorageBytes = 16L * 1024 * 1024 * 1024,
+                supportedAbis = listOf("arm64-v8a"),
+                isArm64Supported = true,
+                isNativeLibraryAvailable = true,
+            ),
+        )
+        whenever(modelRepository.selectedModelIdFlow).thenReturn(MutableStateFlow(VlmModelCatalog.DEFAULT_MODEL_ID))
+        whenever(modelRepository.modelStates).thenReturn(
+            MutableStateFlow<Map<String, VlmModelDownloadState>>(emptyMap()),
+        )
+        whenever(modelRepository.useOpenAiCompatibleFlow).thenReturn(MutableStateFlow(false))
+        whenever(modelRepository.openAiConfigFlow).thenReturn(MutableStateFlow(OpenAiCompatibleConfig()))
+        runBlocking {
+            whenever(modelRepository.getOpenAiConfig()).thenReturn(OpenAiCompatibleConfig())
+        }
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `cancelLocalModelTest enters cancelling state, blocks restart until cleanup finishes, and marks unfinished checks cancelled`() =
+        runTest {
+            val cleanupGate = CompletableDeferred<Unit>()
+            var invocationCount = 0
+
+            localDiagnostics.stub {
+                onBlocking { test(any(), any()) } doSuspendableAnswer { invocation ->
+                    invocationCount++
+                    val onUpdate = invocation.getArgument<(List<VlmCheckResult>) -> Unit>(1)
+                    if (invocationCount == 1) {
+                        onUpdate(
+                            listOf(
+                                VlmCheckResult(VlmCheckId.LocalRuntime, VlmCheckStatus.Passed),
+                                VlmCheckResult(VlmCheckId.LocalModelInstalled, VlmCheckStatus.Passed),
+                                VlmCheckResult(VlmCheckId.LocalModelLoad, VlmCheckStatus.Running),
+                                VlmCheckResult(VlmCheckId.LocalInferenceDevice, VlmCheckStatus.Pending),
+                                VlmCheckResult(VlmCheckId.LocalPerformance, VlmCheckStatus.Pending),
+                            ),
+                        )
+                        try {
+                            awaitCancellation()
+                        } catch (e: CancellationException) {
+                            withContext(NonCancellable) {
+                                cleanupGate.await()
+                                // Stray callback while cancelling should be ignored
+                                onUpdate(
+                                    listOf(
+                                        VlmCheckResult(VlmCheckId.LocalRuntime, VlmCheckStatus.Passed),
+                                        VlmCheckResult(VlmCheckId.LocalModelInstalled, VlmCheckStatus.Passed),
+                                        VlmCheckResult(VlmCheckId.LocalModelLoad, VlmCheckStatus.Failed),
+                                        VlmCheckResult(VlmCheckId.LocalInferenceDevice, VlmCheckStatus.Pending),
+                                        VlmCheckResult(VlmCheckId.LocalPerformance, VlmCheckStatus.Pending),
+                                    ),
+                                )
+                            }
+                            throw e
+                        }
+                    } else {
+                        listOf(
+                            VlmCheckResult(VlmCheckId.LocalRuntime, VlmCheckStatus.Passed),
+                        )
+                    }
+                }
+            }
+
+            val viewModel = createViewModel()
+            runCurrent()
+
+            viewModel.testSelectedLocalModel()
+            runCurrent()
+
+            assertTrue(viewModel.uiState.value.localTest.isRunning)
+            assertFalse(viewModel.uiState.value.localTest.isCancelling)
+            assertEquals(1, invocationCount)
+
+            viewModel.cancelLocalModelTest()
+            assertTrue(viewModel.uiState.value.localTest.isRunning)
+            assertTrue(viewModel.uiState.value.localTest.isCancelling)
+
+            // Attempting to restart before cleanup completes must be ignored.
+            viewModel.testSelectedLocalModel()
+            runCurrent()
+            assertEquals(1, invocationCount)
+
+            cleanupGate.complete(Unit)
+            advanceUntilIdle()
+
+            val afterCancel = viewModel.uiState.value.localTest
+            assertFalse(afterCancel.isRunning)
+            assertFalse(afterCancel.isCancelling)
+            assertEquals(VlmCheckStatus.Passed, afterCancel.checks[0].status)
+            assertEquals(VlmCheckStatus.Passed, afterCancel.checks[1].status)
+            assertEquals(VlmCheckStatus.Skipped, afterCancel.checks[2].status)
+            assertEquals(R.string.vlm_test_cancelled_detail, (afterCancel.checks[2].detail as UiText.StringResource).resId)
+            assertEquals(VlmCheckStatus.Skipped, afterCancel.checks[3].status)
+            assertEquals(R.string.vlm_test_cancelled_detail, (afterCancel.checks[3].detail as UiText.StringResource).resId)
+            assertEquals(VlmCheckStatus.Skipped, afterCancel.checks[4].status)
+            assertEquals(R.string.vlm_test_cancelled_detail, (afterCancel.checks[4].detail as UiText.StringResource).resId)
+
+            // Restarting after cleanup completes works normally.
+            viewModel.testSelectedLocalModel()
+            advanceUntilIdle()
+            assertEquals(2, invocationCount)
+            assertFalse(viewModel.uiState.value.localTest.isRunning)
+            assertEquals(1, viewModel.uiState.value.localTest.checks.size)
+            val restartedFirstCheck =
+                viewModel.uiState.value.localTest.checks
+                    .first()
+            assertEquals(VlmCheckStatus.Passed, restartedFirstCheck.status)
+        }
+
+    @Test
+    fun `cancelOpenAiEndpointTest stops running test and marks remaining checks cancelled`() =
+        runTest {
+            var invocationCount = 0
+
+            openAiDiagnostics.stub {
+                onBlocking { test(any(), any()) } doSuspendableAnswer { invocation ->
+                    invocationCount++
+                    val onUpdate = invocation.getArgument<(List<VlmCheckResult>) -> Unit>(1)
+                    if (invocationCount == 1) {
+                        onUpdate(
+                            listOf(
+                                VlmCheckResult(VlmCheckId.OpenAiUrl, VlmCheckStatus.Passed),
+                                VlmCheckResult(VlmCheckId.OpenAiEndpoint, VlmCheckStatus.Running),
+                                VlmCheckResult(VlmCheckId.OpenAiModel, VlmCheckStatus.Pending),
+                                VlmCheckResult(VlmCheckId.OpenAiApiKey, VlmCheckStatus.Pending),
+                                VlmCheckResult(VlmCheckId.OpenAiVision, VlmCheckStatus.Pending),
+                            ),
+                        )
+                        awaitCancellation()
+                    } else {
+                        listOf(
+                            VlmCheckResult(VlmCheckId.OpenAiUrl, VlmCheckStatus.Passed),
+                        )
+                    }
+                }
+            }
+
+            val viewModel = createViewModel()
+            runCurrent()
+
+            viewModel.testOpenAiEndpoint()
+            runCurrent()
+            assertTrue(viewModel.uiState.value.openAiTest.isRunning)
+            assertFalse(viewModel.uiState.value.openAiTest.isCancelling)
+
+            viewModel.cancelOpenAiEndpointTest()
+            advanceUntilIdle()
+
+            val afterCancel = viewModel.uiState.value.openAiTest
+            assertFalse(afterCancel.isRunning)
+            assertFalse(afterCancel.isCancelling)
+            assertEquals(VlmCheckStatus.Passed, afterCancel.checks[0].status)
+            assertEquals(VlmCheckStatus.Skipped, afterCancel.checks[1].status)
+            assertEquals(R.string.vlm_test_cancelled_detail, (afterCancel.checks[1].detail as UiText.StringResource).resId)
+            assertEquals(VlmCheckStatus.Skipped, afterCancel.checks[2].status)
+            assertEquals(R.string.vlm_test_cancelled_detail, (afterCancel.checks[2].detail as UiText.StringResource).resId)
+
+            viewModel.testOpenAiEndpoint()
+            advanceUntilIdle()
+            assertEquals(2, invocationCount)
+            assertFalse(viewModel.uiState.value.openAiTest.isRunning)
+        }
+
+    private fun createViewModel(): VlmModelSettingsViewModel =
+        VlmModelSettingsViewModel(
+            modelRepository = modelRepository,
+            openAiClient = openAiClient,
+            openAiDiagnostics = openAiDiagnostics,
+            localDiagnostics = localDiagnostics,
+        )
+}

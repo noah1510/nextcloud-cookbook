@@ -11,6 +11,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigura
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeResponseValidator
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeParser
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import timber.log.Timber
 import java.io.IOException
 import java.net.ConnectException
@@ -19,6 +20,7 @@ import java.net.UnknownHostException
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.SSLException
+import kotlin.coroutines.coroutineContext
 
 /**
  * Runs the four OpenAI-compatible endpoint checks required by the settings screen:
@@ -113,8 +115,10 @@ class OpenAiConfigurationDiagnostics
                 detail = UiText.StringResource(R.string.vlm_test_openai_url_valid, config.normalizedBaseUrl),
             )
 
+            coroutineContext.ensureActive()
             update(VlmCheckId.OpenAiEndpoint, VlmCheckStatus.Running)
             val modelsResult = client.listModels(config)
+            coroutineContext.ensureActive()
             val models = modelsResult.getOrNull()
             if (models == null) {
                 val error = modelsResult.exceptionOrNull()
@@ -198,8 +202,10 @@ class OpenAiConfigurationDiagnostics
                 detail = UiText.StringResource(R.string.vlm_test_openai_model_ok, modelId),
             )
 
+            coroutineContext.ensureActive()
             update(VlmCheckId.OpenAiApiKey, VlmCheckStatus.Running)
             val textResult = client.testTextCompletion(config)
+            coroutineContext.ensureActive()
             val textError = textResult.exceptionOrNull()
             if (textError != null) {
                 Timber.w("OpenAI diagnostic check %s failed: %s", VlmCheckId.OpenAiApiKey, describeError(textError))
@@ -237,8 +243,10 @@ class OpenAiConfigurationDiagnostics
                     )
                     return results
                 }
+            coroutineContext.ensureActive()
             val imageBase64 = Base64.encodeToString(diagnosticImage.jpegBytes, Base64.NO_WRAP)
             val visionResult = client.testVisionRecipeExtraction(config, imageBase64)
+            coroutineContext.ensureActive()
             val visionError = visionResult.exceptionOrNull()
             if (visionError != null) {
                 Timber.w("OpenAI diagnostic check %s failed: %s", VlmCheckId.OpenAiVision, describeError(visionError))

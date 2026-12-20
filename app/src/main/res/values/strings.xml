@@ -251,8 +251,11 @@
     <string name="vlm_settings_openai_not_configured">Save an endpoint and model first.</string>
     <string name="vlm_settings_openai_toggle_key_visibility">Show/hide API key</string>
     <string name="vlm_test_skipped_dependency">Skipped because an earlier check failed.</string>
+    <string name="vlm_test_cancelled_detail">Test cancelled.</string>
     <string name="vlm_test_action_test_endpoint">Test endpoint</string>
     <string name="vlm_test_action_test_local">Test model</string>
+    <string name="vlm_test_action_cancel">Cancel test</string>
+    <string name="vlm_test_action_cancelling">Cancelling test…</string>
     <string name="vlm_test_section_local">Test on-device model</string>
     <string name="vlm_test_local_selected_model">Selected model: %1$s</string>
     <string name="vlm_test_check_openai_url_title">Endpoint URL is valid</string>

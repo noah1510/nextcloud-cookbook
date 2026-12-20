@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
@@ -134,6 +135,7 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 onSaveAndUseClick = viewModel::saveAndUseOpenAi,
                 onUseSavedClick = viewModel::useSavedOpenAi,
                 onTestEndpointClick = viewModel::testOpenAiEndpoint,
+                onCancelTestEndpointClick = viewModel::cancelOpenAiEndpointTest,
             )
 
             Text(
@@ -145,6 +147,7 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 selectedModel = VlmModelCatalog.findById(uiState.selectedModelId),
                 testState = uiState.localTest,
                 onTestClick = viewModel::testSelectedLocalModel,
+                onCancelTestClick = viewModel::cancelLocalModelTest,
             )
 
             uiState.models.forEach { spec ->
@@ -176,6 +179,7 @@ internal fun OpenAiCompatibleSettingsCard(
     onSaveAndUseClick: () -> Unit,
     onUseSavedClick: () -> Unit,
     onTestEndpointClick: () -> Unit,
+    onCancelTestEndpointClick: () -> Unit,
 ) {
     var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
     var showModelDialog by rememberSaveable { mutableStateOf(false) }
@@ -385,23 +389,12 @@ internal fun OpenAiCompatibleSettingsCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onTestEndpointClick,
-                enabled = !uiState.openAiTest.isRunning,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (uiState.openAiTest.isRunning) {
-                    CircularProgressIndicator(
-                        modifier =
-                            Modifier
-                                .width(18.dp)
-                                .height(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(text = stringResource(id = R.string.vlm_test_action_test_endpoint))
-            }
+            ConfigurationTestActionButton(
+                testState = uiState.openAiTest,
+                startLabelRes = R.string.vlm_test_action_test_endpoint,
+                onStartClick = onTestEndpointClick,
+                onCancelClick = onCancelTestEndpointClick,
+            )
 
             ConfigurationTestResults(state = uiState.openAiTest)
         }
@@ -439,6 +432,7 @@ internal fun LocalModelTestCard(
     selectedModel: VlmModelSpec,
     testState: VlmConfigurationTestState,
     onTestClick: () -> Unit,
+    onCancelTestClick: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -457,24 +451,52 @@ internal fun LocalModelTestCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(
-                onClick = onTestClick,
-                enabled = !testState.isRunning,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (testState.isRunning) {
-                    CircularProgressIndicator(
-                        modifier =
-                            Modifier
-                                .width(18.dp)
-                                .height(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(text = stringResource(id = R.string.vlm_test_action_test_local))
-            }
+            ConfigurationTestActionButton(
+                testState = testState,
+                startLabelRes = R.string.vlm_test_action_test_local,
+                onStartClick = onTestClick,
+                onCancelClick = onCancelTestClick,
+            )
             ConfigurationTestResults(state = testState)
+        }
+    }
+}
+
+@Composable
+private fun ConfigurationTestActionButton(
+    testState: VlmConfigurationTestState,
+    @StringRes startLabelRes: Int,
+    onStartClick: () -> Unit,
+    onCancelClick: () -> Unit,
+) {
+    if (testState.isRunning) {
+        OutlinedButton(
+            onClick = onCancelClick,
+            enabled = !testState.isCancelling,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (testState.isCancelling) {
+                CircularProgressIndicator(
+                    modifier =
+                        Modifier
+                            .width(18.dp)
+                            .height(18.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(id = R.string.vlm_test_action_cancelling))
+            } else {
+                Icon(imageVector = Icons.Default.Close, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(id = R.string.vlm_test_action_cancel))
+            }
+        }
+    } else {
+        OutlinedButton(
+            onClick = onStartClick,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = stringResource(id = startLabelRes))
         }
     }
 }

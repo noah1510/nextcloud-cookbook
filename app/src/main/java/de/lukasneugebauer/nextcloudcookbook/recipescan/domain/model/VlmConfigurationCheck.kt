@@ -33,6 +33,7 @@ data class VlmCheckResult(
 
 data class VlmConfigurationTestState(
     val isRunning: Boolean = false,
+    val isCancelling: Boolean = false,
     val checks: List<VlmCheckResult> = emptyList(),
 )
 
@@ -56,4 +57,20 @@ object VlmConfigurationCheckCatalog {
         )
 
     fun pending(ids: List<VlmCheckId>): List<VlmCheckResult> = ids.map { VlmCheckResult(id = it) }
+
+    fun markCancelled(
+        checks: List<VlmCheckResult>,
+        cancelledDetail: UiText,
+    ): List<VlmCheckResult> =
+        checks.map { result ->
+            if (result.status == VlmCheckStatus.Running || result.status == VlmCheckStatus.Pending) {
+                result.copy(
+                    status = VlmCheckStatus.Skipped,
+                    detail = cancelledDetail,
+                    remediation = null,
+                )
+            } else {
+                result
+            }
+        }
 }

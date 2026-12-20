@@ -18,7 +18,9 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigura
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -303,7 +305,7 @@ class VlmModelSettingsViewModel
         }
 
         fun testOpenAiEndpoint() {
-            if (openAiTestJob?.isActive == true) return
+            if (openAiTestJob?.isCompleted == false) return
             val state = _uiState.value
             val config =
                 OpenAiCompatibleConfig(
@@ -316,72 +318,141 @@ class VlmModelSettingsViewModel
                     openAiTest =
                         VlmConfigurationTestState(
                             isRunning = true,
+                            isCancelling = false,
                             checks = VlmConfigurationCheckCatalog.pending(VlmConfigurationCheckCatalog.openAiChecks),
                         ),
                 )
             }
             openAiTestJob =
                 viewModelScope.launch {
-                    val finalResults =
-                        openAiDiagnostics.test(config) { checks ->
-                            _uiState.update { current ->
-                                if (!current.openAiTest.isRunning) {
-                                    current
-                                } else {
-                                    current.copy(openAiTest = current.openAiTest.copy(checks = checks))
+                    try {
+                        val finalResults =
+                            openAiDiagnostics.test(config) { checks ->
+                                _uiState.update { current ->
+                                    if (!current.openAiTest.isRunning || current.openAiTest.isCancelling) {
+                                        current
+                                    } else {
+                                        current.copy(openAiTest = current.openAiTest.copy(checks = checks))
+                                    }
                                 }
                             }
+                        coroutineContext.ensureActive()
+                        _uiState.update {
+                            it.copy(
+                                openAiTest =
+                                    VlmConfigurationTestState(
+                                        isRunning = false,
+                                        isCancelling = false,
+                                        checks = finalResults,
+                                    ),
+                            )
                         }
-                    _uiState.update {
-                        it.copy(
-                            openAiTest =
-                                VlmConfigurationTestState(
-                                    isRunning = false,
-                                    checks = finalResults,
-                                ),
-                        )
+                    } catch (e: CancellationException) {
+                        _uiState.update { current ->
+                            current.copy(
+                                openAiTest =
+                                    VlmConfigurationTestState(
+                                        isRunning = false,
+                                        isCancelling = false,
+                                        checks =
+                                            VlmConfigurationCheckCatalog.markCancelled(
+                                                checks = current.openAiTest.checks,
+                                                cancelledDetail = UiText.StringResource(R.string.vlm_test_cancelled_detail),
+                                            ),
+                                    ),
+                            )
+                        }
+                        throw e
                     }
                 }
         }
 
+        fun cancelOpenAiEndpointTest() {
+            val job = openAiTestJob ?: return
+            if (job.isCompleted) return
+            _uiState.update { current ->
+                if (!current.openAiTest.isRunning || current.openAiTest.isCancelling) {
+                    current
+                } else {
+                    current.copy(openAiTest = current.openAiTest.copy(isCancelling = true))
+                }
+            }
+            job.cancel()
+        }
+
         fun testSelectedLocalModel() {
-            if (localTestJob?.isActive == true) return
+            if (localTestJob?.isCompleted == false) return
             val spec = VlmModelCatalog.findById(_uiState.value.selectedModelId)
             _uiState.update {
                 it.copy(
                     localTest =
                         VlmConfigurationTestState(
                             isRunning = true,
+                            isCancelling = false,
                             checks = VlmConfigurationCheckCatalog.pending(VlmConfigurationCheckCatalog.localChecks),
                         ),
                 )
             }
             localTestJob =
                 viewModelScope.launch {
-                    val finalResults =
-                        localDiagnostics.test(spec) { checks ->
-                            _uiState.update { current ->
-                                if (!current.localTest.isRunning) {
-                                    current
-                                } else {
-                                    current.copy(localTest = current.localTest.copy(checks = checks))
+                    try {
+                        val finalResults =
+                            localDiagnostics.test(spec) { checks ->
+                                _uiState.update { current ->
+                                    if (!current.localTest.isRunning || current.localTest.isCancelling) {
+                                        current
+                                    } else {
+                                        current.copy(localTest = current.localTest.copy(checks = checks))
+                                    }
                                 }
                             }
+                        coroutineContext.ensureActive()
+                        _uiState.update {
+                            it.copy(
+                                localTest =
+                                    VlmConfigurationTestState(
+                                        isRunning = false,
+                                        isCancelling = false,
+                                        checks = finalResults,
+                                    ),
+                            )
                         }
-                    _uiState.update {
-                        it.copy(
-                            localTest =
-                                VlmConfigurationTestState(
-                                    isRunning = false,
-                                    checks = finalResults,
-                                ),
-                        )
+                    } catch (e: CancellationException) {
+                        _uiState.update { current ->
+                            current.copy(
+                                localTest =
+                                    VlmConfigurationTestState(
+                                        isRunning = false,
+                                        isCancelling = false,
+                                        checks =
+                                            VlmConfigurationCheckCatalog.markCancelled(
+                                                checks = current.localTest.checks,
+                                                cancelledDetail = UiText.StringResource(R.string.vlm_test_cancelled_detail),
+                                            ),
+                                    ),
+                            )
+                        }
+                        throw e
                     }
                 }
         }
 
+        fun cancelLocalModelTest() {
+            val job = localTestJob ?: return
+            if (job.isCompleted) return
+            _uiState.update { current ->
+                if (!current.localTest.isRunning || current.localTest.isCancelling) {
+                    current
+                } else {
+                    current.copy(localTest = current.localTest.copy(isCancelling = true))
+                }
+            }
+            LlamaMtmdBridge.cancelInference()
+            job.cancel()
+        }
+
         override fun onCleared() {
-            if (localTestJob?.isActive == true) {
+            if (localTestJob?.isCompleted == false) {
                 LlamaMtmdBridge.cancelInference()
             }
             localTestJob?.cancel()

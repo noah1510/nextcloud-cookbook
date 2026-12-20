@@ -11,6 +11,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.util.DebugLogger
 import dagger.hilt.android.HiltAndroidApp
 import de.lukasneugebauer.nextcloudcookbook.core.util.OkHttpClientProvider
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +48,7 @@ class NextcloudCookbookApplication :
     override fun onCreate() {
         super.onCreate()
         initializeTimber()
+        LlamaMtmdBridge.initialize(applicationInfo.nativeLibraryDir)
         initializeImageLoader()
     }
 

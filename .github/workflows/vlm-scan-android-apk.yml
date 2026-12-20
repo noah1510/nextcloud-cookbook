@@ -97,7 +97,22 @@ jobs:
           APK_PATH="app/build/outputs/apk/full/debug/app-full-debug.apk"
           ls -lh "$APK_PATH"
           if [ "$INCLUDE_LLAMA_CPP" = "true" ]; then
-            unzip -l "$APK_PATH" | grep "libnc_cookbook_vlm.so"
+            APK_LIBS="$(unzip -l "$APK_PATH")"
+            printf '%s\n' "$APK_LIBS" | grep -E "lib/.*\.so$"
+            for required_lib in libnc_cookbook_vlm.so libggml.so libggml-base.so libllama.so libmtmd.so libggml-vulkan.so; do
+              printf '%s\n' "$APK_LIBS" | grep -q "$required_lib" || {
+                echo "::error::Missing required native library $required_lib in APK."
+                exit 1
+              }
+            done
+            if printf '%s' "$ABI_FILTERS" | grep -q "arm64-v8a"; then
+              for required_variant in libggml-cpu-android_armv8.0_1.so libggml-cpu-android_armv8.2_2.so; do
+                printf '%s\n' "$APK_LIBS" | grep -q "lib/arm64-v8a/$required_variant" || {
+                  echo "::error::Missing expected arm64-v8a CPU backend variant $required_variant in APK."
+                  exit 1
+                }
+              done
+            fi
           fi
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then

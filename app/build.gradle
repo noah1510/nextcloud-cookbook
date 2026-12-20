@@ -135,6 +135,13 @@ android {
         resources {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'
         }
+        if (llamaCppAvailable) {
+            jniLibs {
+                // Extract native .so files to applicationInfo.nativeLibraryDir so
+                // ggml_backend_load_all_from_path() can discover dynamic CPU/GPU backends.
+                useLegacyPackaging = true
+            }
+        }
     }
     namespace 'de.lukasneugebauer.nextcloudcookbook'
     dependenciesInfo {

@@ -27,8 +27,11 @@ if(NOT EXISTS "${VULKAN_HEADERS_DIR}/include/vulkan/vulkan.hpp")
         "Run scripts/fetch-llama-cpp.sh or pass -PvulkanHeadersDir=/path/to/Vulkan-Headers.")
 endif()
 
-# Configure a minimal, FOSS-only static llama.cpp + libmtmd + Vulkan build suitable for Android NDK
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# Configure a minimal, FOSS-only llama.cpp + libmtmd + Vulkan build suitable for Android NDK
+# Use shared libraries + dynamic backend loading (GGML_BACKEND_DL) with GGML_CPU_ALL_VARIANTS
+# so Android builds ship ARMv8.0 fallback alongside ARMv8.2+ (dotprod/fp16/i8mm/SVE/SME)
+# CPU backends selected automatically at runtime via feature detection.
+set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
@@ -40,6 +43,7 @@ set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
 set(GGML_VULKAN ON CACHE BOOL "" FORCE)
 
 # The Android NDK sysroot ships vulkan.h but not the C++ vulkan.hpp wrapper required by ggml-vulkan.
@@ -87,21 +91,49 @@ if(DEFINED ANDROID_ABI)
     if(ANDROID_ABI STREQUAL "arm64-v8a")
         set(GGML_SYSTEM_ARCH "ARM" CACHE STRING "" FORCE)
         set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
+        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
     elseif(ANDROID_ABI STREQUAL "x86_64")
         set(GGML_SYSTEM_ARCH "x86" CACHE STRING "" FORCE)
         set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
+        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
     else()
         set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
+        set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
     endif()
 endif()
 
-add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp" EXCLUDE_FROM_ALL)
+# Preserve Android Gradle Plugin's library output directory before llama.cpp overrides
+# CMAKE_LIBRARY_OUTPUT_DIRECTORY / CMAKE_RUNTIME_OUTPUT_DIRECTORY to ${CMAKE_BINARY_DIR}/bin.
+set(_nc_android_lib_output_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
+
+add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp")
+
+if(_nc_android_lib_output_dir)
+    foreach(_nc_shared_target IN ITEMS ggml-base ggml llama mtmd)
+        if(TARGET "${_nc_shared_target}")
+            set_target_properties("${_nc_shared_target}" PROPERTIES
+                LIBRARY_OUTPUT_DIRECTORY "${_nc_android_lib_output_dir}"
+            )
+        endif()
+    endforeach()
+    foreach(_nc_backend_target IN LISTS GGML_AVAILABLE_BACKENDS)
+        if(TARGET "${_nc_backend_target}")
+            set_target_properties("${_nc_backend_target}" PROPERTIES
+                LIBRARY_OUTPUT_DIRECTORY "${_nc_android_lib_output_dir}"
+            )
+        endif()
+    endforeach()
+endif()
 
 add_library(
     nc_cookbook_vlm
     SHARED
     nc_cookbook_vlm_jni.cpp
 )
+
+if(GGML_AVAILABLE_BACKENDS)
+    add_dependencies(nc_cookbook_vlm ${GGML_AVAILABLE_BACKENDS})
+endif()
 
 target_include_directories(
     nc_cookbook_vlm

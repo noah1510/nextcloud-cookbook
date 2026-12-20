@@ -16,9 +16,18 @@ object LlamaMtmdBridge {
     const val STAGE_ENCODING_IMAGE = 2
     const val STAGE_GENERATING = 3
 
+    @Volatile
+    private var nativeLibraryDir: String? = null
+
+    private val libraryLoadedState = AtomicBoolean(false)
+
     private val libraryLoaded: Boolean by lazy {
         try {
             System.loadLibrary("nc_cookbook_vlm")
+            libraryLoadedState.set(true)
+            nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { dir ->
+                nativeSetBackendSearchDir(dir)
+            }
             true
         } catch (e: UnsatisfiedLinkError) {
             Timber.w(e, "Native VLM library libnc_cookbook_vlm.so is not bundled in this APK.")
@@ -27,6 +36,19 @@ object LlamaMtmdBridge {
     }
 
     private val isBusy = AtomicBoolean(false)
+
+    /**
+     * Records the app's native library directory so ggml's dynamic backend loader can
+     * discover the best CPU variant (e.g. ARMv8.2+ dotprod/fp16) and Vulkan backend
+     * without eagerly loading native libraries at app startup.
+     */
+    fun initialize(nativeLibDir: String?) {
+        val normalized = nativeLibDir?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        nativeLibraryDir = normalized
+        if (libraryLoadedState.get()) {
+            nativeSetBackendSearchDir(normalized)
+        }
+    }
 
     fun isNativeLibraryAvailable(): Boolean = libraryLoaded
 
@@ -143,6 +165,9 @@ object LlamaMtmdBridge {
                 }
         return NativeExecutionBackend(activeBackend = active, gpuDevices = gpuDevices)
     }
+
+    @JvmStatic
+    private external fun nativeSetBackendSearchDir(nativeLibDir: String)
 
     @JvmStatic
     private external fun nativeGetExecutionBackend(): String

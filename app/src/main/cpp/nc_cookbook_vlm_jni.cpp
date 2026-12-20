@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <dlfcn.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +33,8 @@ enum class ExecutionMode : int {
 };
 
 std::once_flag g_backend_once;
+std::mutex g_backend_dir_mutex;
+std::string g_backend_search_dir;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<int> g_last_execution_mode{static_cast<int>(ExecutionMode::kUnknown)};
 std::atomic<bool> g_vulkan_unsupported{false};
@@ -310,12 +313,78 @@ std::vector<ggml_backend_dev_t> list_gpu_devices() {
     return devices;
 }
 
+std::string detect_self_library_dir() {
+    Dl_info dl_info{};
+    if (dladdr(reinterpret_cast<const void *>(&detect_self_library_dir), &dl_info) == 0 ||
+        dl_info.dli_fname == nullptr) {
+        return {};
+    }
+    const std::string lib_path(dl_info.dli_fname);
+    const size_t slash = lib_path.find_last_of('/');
+    if (slash == std::string::npos || slash == 0) {
+        return {};
+    }
+    return lib_path.substr(0, slash);
+}
+
 void ensure_backend_initialized() {
     std::call_once(g_backend_once, []() {
         ggml_log_set(llama_android_log_callback, nullptr);
         llama_log_set(llama_android_log_callback, nullptr);
         mtmd_helper_log_set(llama_android_log_callback, nullptr);
+
+        std::string backend_dir;
+        {
+            std::lock_guard<std::mutex> lock(g_backend_dir_mutex);
+            backend_dir = g_backend_search_dir;
+        }
+        if (backend_dir.empty()) {
+            backend_dir = detect_self_library_dir();
+        }
+
+        if (!backend_dir.empty()) {
+            __android_log_print(
+                ANDROID_LOG_INFO,
+                kLogTag,
+                "Loading dynamic ggml backends from: %s",
+                backend_dir.c_str()
+            );
+            ggml_backend_load_all_from_path(backend_dir.c_str());
+        } else {
+            __android_log_print(
+                ANDROID_LOG_WARN,
+                kLogTag,
+                "Native library directory unknown; falling back to ggml_backend_load_all()."
+            );
+            ggml_backend_load_all();
+        }
+
         llama_backend_init();
+
+        const size_t total_devs = ggml_backend_dev_count();
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            kLogTag,
+            "Registered %zu ggml backend device(s).",
+            total_devs
+        );
+        for (size_t i = 0; i < total_devs; ++i) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (dev == nullptr) {
+                continue;
+            }
+            const char * name = ggml_backend_dev_name(dev);
+            const char * desc = ggml_backend_dev_description(dev);
+            __android_log_print(
+                ANDROID_LOG_INFO,
+                kLogTag,
+                "  Backend device[%zu]: %s (%s)",
+                i,
+                name != nullptr ? name : "unknown",
+                desc != nullptr ? desc : ""
+            );
+        }
+
         const auto gpus = list_gpu_devices();
         if (gpus.empty()) {
             __android_log_print(
@@ -436,6 +505,13 @@ ExtractionAttemptResult run_extraction_attempt(
         };
 
         // 1. Load language model GGUF (0% -> 75% of model-load progress bar)
+        if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+            cleanup();
+            result.error_message = append_native_log_detail(
+                "No ggml CPU backend was loaded from the app's native library directory."
+            );
+            return result;
+        }
         cb_ctx.progress_offset = 0.0f;
         cb_ctx.progress_scale = 0.75f;
         notify_stage(cb_ctx, kStageLoadingModel, 0.0f, 0, "");
@@ -769,6 +845,19 @@ ExtractionAttemptResult run_extraction_attempt(
 }
 
 } // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_nativeSetBackendSearchDir(
+    JNIEnv * env,
+    jclass /*clazz*/,
+    jstring j_dir
+) {
+    const std::string dir = jstring_to_utf8(env, j_dir);
+    if (!dir.empty()) {
+        std::lock_guard<std::mutex> lock(g_backend_dir_mutex);
+        g_backend_search_dir = dir;
+    }
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_nativeCancelInference(

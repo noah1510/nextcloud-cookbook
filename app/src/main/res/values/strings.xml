@@ -312,7 +312,7 @@
     <string name="vlm_test_local_fix_busy">A local inference job is already running. Cancel or wait for the current recipe scan, then test again.</string>
     <string name="vlm_test_local_fix_inference">Local inference failed after loading the model. Check free RAM and storage, delete and re-download the model, or choose a smaller model.</string>
     <string name="vlm_test_local_device_cpu">Inference runs on CPU.</string>
-    <string name="vlm_test_local_device_cpu_with_gpu">Inference runs on CPU. A GPU backend is available in the runtime but not used by this build: %1$s</string>
+    <string name="vlm_test_local_device_cpu_with_gpu">Inference fell back to CPU. Detected GPU backend(s): %1$s</string>
     <string name="vlm_test_local_device_gpu">Inference runs on GPU: %1$s</string>
     <string name="vlm_test_local_device_unknown">The native runtime did not report whether inference uses CPU or GPU.</string>
     <string name="vlm_test_local_fix_device">Reinstall the app with a matching native runtime to inspect the execution backend, or use an OpenAI-compatible endpoint.</string>

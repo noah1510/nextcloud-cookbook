@@ -26,6 +26,26 @@ class LlamaMtmdBridgeUnitTest {
     }
 
     @Test
+    fun `parses vulkan active backend with mobile igpu`() {
+        val backend =
+            LlamaMtmdBridge.parseExecutionBackend(
+                "Vulkan\nGPU\tVulkan0\tAdreno (TM) 740",
+            )
+        assertEquals("Vulkan", backend.activeBackend)
+        assertEquals(listOf("Vulkan0 Adreno (TM) 740"), backend.gpuDevices)
+    }
+
+    @Test
+    fun `parses hybrid vulkan llm and cpu vision backend`() {
+        val backend =
+            LlamaMtmdBridge.parseExecutionBackend(
+                "Vulkan (CPU vision)\nGPU\tVulkan0\tMali-G715",
+            )
+        assertEquals("Vulkan (CPU vision)", backend.activeBackend)
+        assertEquals(listOf("Vulkan0 Mali-G715"), backend.gpuDevices)
+    }
+
+    @Test
     fun `defaults to cpu for blank backend info`() {
         val backend = LlamaMtmdBridge.parseExecutionBackend("")
         assertEquals("CPU", backend.activeBackend)

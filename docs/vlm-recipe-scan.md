@@ -66,7 +66,7 @@ The AI recipe scanner settings screen (`VlmModelSettingsScreen`) provides built-
   1. checks that the native `llama.cpp`/`libmtmd` runtime is bundled,
   2. checks that the selected model and `mmproj` files are installed,
   3. loads the model and vision projector,
-  4. reports whether inference executes on CPU or GPU (the current prototype runs on CPU; detected Vulkan GPU backends are listed for transparency),
+  4. reports whether inference executes on Vulkan GPU or CPU (offloads model layers and vision encoding to Vulkan when a compatible GPU/iGPU is present, with automatic CPU fallback),
   5. runs a short benchmark (512 px test image, 64 generated tokens) and extrapolates the full recipe scan time from load time, area-scaled image encoding time, and measured tokens/s.
 
 ## Building with Native `llama.cpp` (`libmtmd`) Support
@@ -85,7 +85,7 @@ To build an APK with the full native `libnc_cookbook_vlm.so` runtime bundled:
    ```bash
    ./gradlew assembleFullDebug
    ```
-   CMake compiles `ggml`, `llama`, and `mtmd` statically into `libnc_cookbook_vlm.so` for `arm64-v8a` and `x86_64` with `LLAMA_BUILD_MTMD=ON`, `LLAMA_BUILD_TOOLS=OFF`, `MTMD_VIDEO=OFF`, and `LLAMA_CURL=OFF`.
+   CMake compiles `ggml` (with `GGML_VULKAN=ON`), `llama`, and `mtmd` statically into `libnc_cookbook_vlm.so` for `arm64-v8a` and `x86_64` with `LLAMA_BUILD_MTMD=ON`, `LLAMA_BUILD_TOOLS=OFF`, `MTMD_VIDEO=OFF`, and `LLAMA_CURL=OFF`.
 
 For **F-Droid builds**, `llama.cpp` can be declared as a `srclibs` entry pointing at the pinned upstream tag and passed via `-PllamaCppDir=$$llama.cpp$$`.
 
@@ -94,7 +94,7 @@ For **F-Droid builds**, `llama.cpp` can be declared as a `srclibs` entry pointin
 1. **Device RAM & Performance**:
    - Running a 1.6B–2B quantized VLM + `mmproj` on CPU requires roughly **2.3–2.8 GB of peak RAM** (devices with **6 GB+ total RAM** are recommended for `LFM3-VL-2B`; 4 GB devices may trigger Android's Low Memory Killer during heavy background load).
    - Vision encoding (`mtmd_helper_eval_chunks`) on CPU takes ~5–20 seconds depending on SoC and cropped image resolution; JSON generation typically runs at ~5–15 tokens/s on modern `arm64-v8a` phones (roughly 20–60 seconds total per recipe).
-   - GPU offloading (Vulkan/OpenCL via `ggml-vulkan`) is intentionally disabled (`n_gpu_layers = 0`, `use_gpu = false`) in this prototype for broad Android driver stability; enabling optional Vulkan acceleration is a strong future optimization.
+   - GPU offloading via `ggml-vulkan` (`n_gpu_layers = -1`, `offload_kqv = true`, `op_offload = true`, `mtmd_params.use_gpu = true`) is enabled automatically whenever a Vulkan 1.2 GPU/iGPU is available on Android, with automatic fallback to CPU for the vision projector or full inference if a device lacks Vulkan support or encounters a driver/memory failure.
 2. **Cold Model Reload per Scan**:
    - Currently `nc_cookbook_vlm_jni.cpp` loads and frees the GGUF + `mmproj` contexts per scan to immediately release ~2.5 GB of RAM once extraction finishes. Keeping models cached in memory during multi-page batch scans would reduce latency if needed later.
 3. **Real-Device & NDK Build Verification**:

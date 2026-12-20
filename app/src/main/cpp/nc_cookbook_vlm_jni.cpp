@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -21,8 +22,16 @@ constexpr jint kStageLoadingModel = 1;
 constexpr jint kStageEncodingImage = 2;
 constexpr jint kStageGenerating = 3;
 
+enum class ExecutionMode : int {
+    kUnknown = 0,
+    kVulkan = 1,
+    kVulkanLlmCpuVision = 2,
+    kCpu = 3,
+};
+
 std::once_flag g_backend_once;
 std::atomic<bool> g_cancel_requested{false};
+std::atomic<int> g_last_execution_mode{static_cast<int>(ExecutionMode::kUnknown)};
 
 struct CallbackContext {
     JNIEnv * env = nullptr;
@@ -176,6 +185,446 @@ std::string build_chatml_prompt(
     return prompt;
 }
 
+bool is_gpu_device(ggml_backend_dev_t dev) {
+    if (dev == nullptr) {
+        return false;
+    }
+    const enum ggml_backend_dev_type dev_type = ggml_backend_dev_type(dev);
+    return dev_type == GGML_BACKEND_DEVICE_TYPE_GPU ||
+           dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU;
+}
+
+std::vector<ggml_backend_dev_t> list_gpu_devices() {
+    std::vector<ggml_backend_dev_t> devices;
+    const size_t dev_count = ggml_backend_dev_count();
+    for (size_t i = 0; i < dev_count; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (is_gpu_device(dev)) {
+            devices.push_back(dev);
+        }
+    }
+    return devices;
+}
+
+void ensure_backend_initialized() {
+    std::call_once(g_backend_once, []() {
+        llama_backend_init();
+        const auto gpus = list_gpu_devices();
+        if (gpus.empty()) {
+            __android_log_print(
+                ANDROID_LOG_INFO,
+                kLogTag,
+                "Initialized llama.cpp backend: no Vulkan GPU device detected, using CPU."
+            );
+        } else {
+            for (ggml_backend_dev_t dev : gpus) {
+                const char * name = ggml_backend_dev_name(dev);
+                const char * desc = ggml_backend_dev_description(dev);
+                const char * kind =
+                    ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU ? "iGPU" : "GPU";
+                __android_log_print(
+                    ANDROID_LOG_INFO,
+                    kLogTag,
+                    "Initialized llama.cpp backend: detected %s %s (%s)",
+                    kind,
+                    name != nullptr ? name : "unknown",
+                    desc != nullptr ? desc : ""
+                );
+            }
+        }
+    });
+}
+
+struct ExtractionConfig {
+    std::string model_path;
+    std::string mmproj_path;
+    std::string system_prompt;
+    std::string user_prompt;
+    std::string assistant_prefix;
+    std::string gbnf_grammar;
+    int32_t image_width = 0;
+    int32_t image_height = 0;
+    int32_t n_threads = 4;
+    int32_t n_ctx = 4096;
+    float temperature = 0.0f;
+    int32_t top_k = 0;
+    float top_p = 1.0f;
+    float min_p = 0.0f;
+    float repeat_penalty = 1.0f;
+    int32_t max_tokens = 1024;
+};
+
+struct ExtractionAttemptResult {
+    bool success = false;
+    bool can_fallback_to_cpu = false;
+    ExecutionMode execution_mode = ExecutionMode::kCpu;
+    std::string generated_utf8;
+    std::string error_message;
+};
+
+ExtractionAttemptResult run_extraction_attempt(
+    const ExtractionConfig & cfg,
+    const std::vector<uint8_t> & rgb_copy,
+    bool use_gpu,
+    CallbackContext & cb_ctx
+) {
+    ExtractionAttemptResult result;
+    result.execution_mode = use_gpu ? ExecutionMode::kVulkan : ExecutionMode::kCpu;
+    g_last_execution_mode.store(static_cast<int>(result.execution_mode), std::memory_order_relaxed);
+
+    llama_model * model = nullptr;
+    llama_context * lctx = nullptr;
+    mtmd_context * mctx = nullptr;
+    mtmd_bitmap * bitmap = nullptr;
+    mtmd_input_chunks * chunks = nullptr;
+    llama_sampler * sampler = nullptr;
+    llama_batch_ext * gen_batch = nullptr;
+    bool emitted_any_token = false;
+
+    auto cleanup = [&]() {
+        if (gen_batch != nullptr) {
+            llama_batch_ext_free(gen_batch);
+            gen_batch = nullptr;
+        }
+        if (sampler != nullptr) {
+            llama_sampler_free(sampler);
+            sampler = nullptr;
+        }
+        if (chunks != nullptr) {
+            mtmd_input_chunks_free(chunks);
+            chunks = nullptr;
+        }
+        if (bitmap != nullptr) {
+            mtmd_bitmap_free(bitmap);
+            bitmap = nullptr;
+        }
+        if (mctx != nullptr) {
+            mtmd_free(mctx);
+            mctx = nullptr;
+        }
+        if (lctx != nullptr) {
+            llama_free(lctx);
+            lctx = nullptr;
+        }
+        if (model != nullptr) {
+            llama_model_free(model);
+            model = nullptr;
+        }
+    };
+
+    try {
+        const int32_t safe_threads = std::max<int32_t>(1, cfg.n_threads);
+        const uint32_t safe_ctx = static_cast<uint32_t>(std::max<int32_t>(1024, cfg.n_ctx));
+        const uint32_t batch_size = 1024;
+
+        // 1. Load language model GGUF (0% -> 75% of model-load progress bar)
+        cb_ctx.progress_offset = 0.0f;
+        cb_ctx.progress_scale = 0.75f;
+        notify_stage(cb_ctx, kStageLoadingModel, 0.0f, 0, "");
+
+        llama_model_params mparams = llama_model_default_params();
+        mparams.n_gpu_layers = use_gpu ? -1 : 0;
+        mparams.progress_callback = model_progress_callback;
+        mparams.progress_callback_user_data = &cb_ctx;
+
+        model = llama_model_load_from_file(cfg.model_path.c_str(), mparams);
+        if (model == nullptr) {
+            cleanup();
+            if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                result.error_message = "Inference cancelled while loading model.";
+            } else {
+                result.can_fallback_to_cpu = use_gpu;
+                result.error_message = "Failed to load GGUF model: " + cfg.model_path;
+            }
+            return result;
+        }
+
+        // 2. Initialize llama context
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = safe_ctx;
+        cparams.n_batch = batch_size;
+        cparams.n_ubatch = batch_size;
+        cparams.n_threads = safe_threads;
+        cparams.n_threads_batch = safe_threads;
+        cparams.offload_kqv = use_gpu;
+        cparams.op_offload = use_gpu;
+        cparams.abort_callback = decode_abort_callback;
+        cparams.abort_callback_data = nullptr;
+
+        lctx = llama_init_from_model(model, cparams);
+        if (lctx == nullptr) {
+            cleanup();
+            if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                result.error_message = "Inference cancelled while allocating llama context.";
+            } else {
+                result.can_fallback_to_cpu = use_gpu;
+                result.error_message = "Failed to allocate llama context (device may be low on RAM).";
+            }
+            return result;
+        }
+
+        // 3. Load multimodal vision projector (mmproj GGUF, 75% -> 100%)
+        cb_ctx.progress_offset = 0.75f;
+        cb_ctx.progress_scale = 0.25f;
+
+        auto build_mtmd_params = [&](bool mmproj_use_gpu) {
+            mtmd_context_params params = mtmd_context_params_default();
+            params.use_gpu = mmproj_use_gpu;
+            params.n_threads = safe_threads;
+            params.warmup = false;
+            params.print_timings = false;
+            params.progress_callback = model_progress_callback;
+            params.progress_callback_user_data = &cb_ctx;
+
+            const int32_t n_ubatch = static_cast<int32_t>(llama_n_ubatch(lctx));
+            const auto mem = mtmd_get_memory_usage(cfg.mmproj_path.c_str(), params);
+            if (mem.use_non_causal && mem.image_max_tokens > n_ubatch) {
+                params.image_max_tokens = n_ubatch;
+                if (params.image_min_tokens > n_ubatch) {
+                    params.image_min_tokens = n_ubatch;
+                }
+            }
+            return params;
+        };
+
+        bool vision_on_gpu = use_gpu;
+        mtmd_context_params mtmd_params = build_mtmd_params(use_gpu);
+        mctx = mtmd_init_from_file(cfg.mmproj_path.c_str(), model, mtmd_params);
+
+        if (mctx == nullptr && use_gpu && !g_cancel_requested.load(std::memory_order_relaxed)) {
+            __android_log_print(
+                ANDROID_LOG_WARN,
+                kLogTag,
+                "Failed to load multimodal projector on Vulkan GPU; falling back to CPU for vision encoder."
+            );
+            vision_on_gpu = false;
+            mtmd_params = build_mtmd_params(false);
+            mctx = mtmd_init_from_file(cfg.mmproj_path.c_str(), model, mtmd_params);
+        }
+
+        if (mctx == nullptr) {
+            cleanup();
+            if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                result.error_message = "Inference cancelled while loading vision projector.";
+            } else {
+                result.can_fallback_to_cpu = use_gpu;
+                result.error_message = "Failed to load multimodal projector: " + cfg.mmproj_path;
+            }
+            return result;
+        }
+
+        if (!mtmd_support_vision(mctx)) {
+            cleanup();
+            result.error_message = "Loaded multimodal projector does not support vision inputs.";
+            return result;
+        }
+
+        result.execution_mode =
+            use_gpu
+                ? (vision_on_gpu ? ExecutionMode::kVulkan : ExecutionMode::kVulkanLlmCpuVision)
+                : ExecutionMode::kCpu;
+        g_last_execution_mode.store(static_cast<int>(result.execution_mode), std::memory_order_relaxed);
+
+        notify_stage(cb_ctx, kStageLoadingModel, 1.0f, 0, "");
+
+        // 4. Tokenize prompt + image and run vision encoding / prompt evaluation
+        notify_stage(cb_ctx, kStageEncodingImage, 0.0f, 0, "");
+
+        bitmap = mtmd_bitmap_init(
+            static_cast<uint32_t>(cfg.image_width),
+            static_cast<uint32_t>(cfg.image_height),
+            rgb_copy.data()
+        );
+        if (bitmap == nullptr) {
+            cleanup();
+            result.error_message = "Failed to initialize mtmd bitmap.";
+            return result;
+        }
+
+        const std::string formatted_prompt = build_chatml_prompt(
+            cfg.system_prompt,
+            cfg.user_prompt,
+            cfg.assistant_prefix,
+            mtmd_default_marker()
+        );
+
+        mtmd_input_text input_text{};
+        input_text.text = formatted_prompt.c_str();
+        input_text.text_len = formatted_prompt.size();
+        input_text.add_special = true;
+        input_text.parse_special = true;
+
+        const mtmd_bitmap * bitmaps[1] = {bitmap};
+        chunks = mtmd_input_chunks_init();
+        const int32_t tok_res = mtmd_tokenize(mctx, chunks, &input_text, bitmaps, 1);
+        if (tok_res != 0) {
+            cleanup();
+            result.error_message = "mtmd_tokenize failed with code " + std::to_string(tok_res);
+            return result;
+        }
+
+        llama_pos n_past = 0;
+        const int32_t eval_res = mtmd_helper_eval_chunks(
+            mctx,
+            lctx,
+            chunks,
+            0,
+            0,
+            static_cast<int32_t>(batch_size),
+            true,
+            &n_past
+        );
+        if (eval_res != 0) {
+            cleanup();
+            if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                result.error_message = "Inference cancelled during image encoding.";
+            } else {
+                result.can_fallback_to_cpu = use_gpu;
+                result.error_message = "mtmd_helper_eval_chunks failed with code " + std::to_string(eval_res);
+            }
+            return result;
+        }
+
+        // Vision bitmap and chunks are no longer needed once embeddings are in the KV cache.
+        mtmd_input_chunks_free(chunks);
+        chunks = nullptr;
+        mtmd_bitmap_free(bitmap);
+        bitmap = nullptr;
+
+        // 5. Build constrained sampler chain (GBNF JSON grammar + Liquid AI recommended params)
+        const llama_vocab * vocab = llama_model_get_vocab(model);
+        llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
+        sampler = llama_sampler_chain_init(sparams);
+
+        if (!cfg.gbnf_grammar.empty()) {
+            llama_sampler * grammar_sampler = llama_sampler_init_grammar(vocab, cfg.gbnf_grammar.c_str(), "root");
+            if (grammar_sampler != nullptr) {
+                llama_sampler_chain_add(sampler, grammar_sampler);
+            } else {
+                __android_log_print(ANDROID_LOG_WARN, kLogTag, "Failed to initialize GBNF grammar; continuing unconstrained.");
+            }
+        }
+
+        if (cfg.repeat_penalty > 1.0f) {
+            llama_sampler_chain_add(
+                sampler,
+                llama_sampler_init_penalties(
+                    llama_vocab_n_tokens(vocab),
+                    64,
+                    cfg.repeat_penalty,
+                    0.0f,
+                    0.0f
+                )
+            );
+        }
+
+        if (cfg.temperature <= 0.0f) {
+            llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
+        } else {
+            if (cfg.top_k > 0) {
+                llama_sampler_chain_add(sampler, llama_sampler_init_top_k(cfg.top_k));
+            }
+            if (cfg.top_p > 0.0f && cfg.top_p < 1.0f) {
+                llama_sampler_chain_add(sampler, llama_sampler_init_top_p(cfg.top_p, 1));
+            }
+            if (cfg.min_p > 0.0f) {
+                llama_sampler_chain_add(sampler, llama_sampler_init_min_p(cfg.min_p, 1));
+            }
+            llama_sampler_chain_add(sampler, llama_sampler_init_temp(cfg.temperature));
+            llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        }
+
+        // 6. Autoregressive token generation loop
+        gen_batch = llama_batch_ext_init(lctx);
+        if (gen_batch == nullptr) {
+            cleanup();
+            result.can_fallback_to_cpu = use_gpu;
+            result.error_message = "Failed to allocate llama_batch_ext.";
+            return result;
+        }
+
+        std::string generated_utf8;
+        std::string pending_utf8;
+        const int32_t token_limit = std::max<int32_t>(64, cfg.max_tokens);
+        std::vector<char> piece_buf(256);
+
+        notify_stage(cb_ctx, kStageGenerating, 0.0f, 0, "");
+
+        for (int32_t step = 0; step < token_limit; ++step) {
+            if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                cleanup();
+                result.error_message = "Inference cancelled by user.";
+                return result;
+            }
+
+            if (static_cast<uint32_t>(n_past) >= safe_ctx - 1) {
+                break;
+            }
+
+            const llama_token token = llama_sampler_sample(sampler, lctx, -1);
+            if (llama_vocab_is_eog(vocab, token)) {
+                break;
+            }
+
+            int32_t piece_len = llama_token_to_piece(vocab, token, piece_buf.data(), static_cast<int32_t>(piece_buf.size()), 0, false);
+            if (piece_len < 0) {
+                piece_buf.resize(static_cast<size_t>(-piece_len) + 1);
+                piece_len = llama_token_to_piece(vocab, token, piece_buf.data(), static_cast<int32_t>(piece_buf.size()), 0, false);
+            }
+
+            if (piece_len > 0) {
+                pending_utf8.append(piece_buf.data(), static_cast<size_t>(piece_len));
+                const std::string complete = drain_valid_utf8(pending_utf8);
+                if (!complete.empty()) {
+                    generated_utf8 += complete;
+                    emitted_any_token = true;
+                    notify_stage(cb_ctx, kStageGenerating, 0.0f, step + 1, complete);
+                }
+            }
+
+            llama_batch_ext_clear(gen_batch);
+            const int32_t batch_idx = llama_batch_ext_add_token(gen_batch, 0, token);
+            if (batch_idx < 0 ||
+                !llama_batch_ext_set_pos(gen_batch, batch_idx, &n_past) ||
+                !llama_batch_ext_set_output_logits(gen_batch, batch_idx, true)) {
+                cleanup();
+                result.error_message = "Failed to populate llama_batch_ext.";
+                return result;
+            }
+
+            const int32_t dec_res = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, gen_batch);
+            if (dec_res != 0) {
+                cleanup();
+                if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                    result.error_message = "Inference cancelled during generation.";
+                } else {
+                    result.can_fallback_to_cpu = use_gpu && !emitted_any_token;
+                    result.error_message = "llama_process decode failed with code " + std::to_string(dec_res);
+                }
+                return result;
+            }
+            n_past += 1;
+        }
+
+        cleanup();
+        result.success = true;
+        result.generated_utf8 = std::move(generated_utf8);
+        return result;
+    } catch (const std::exception & e) {
+        cleanup();
+        result.can_fallback_to_cpu =
+            use_gpu && !emitted_any_token && !g_cancel_requested.load(std::memory_order_relaxed);
+        result.error_message = std::string("Native llama.cpp exception: ") + e.what();
+        return result;
+    } catch (...) {
+        cleanup();
+        result.can_fallback_to_cpu =
+            use_gpu && !emitted_any_token && !g_cancel_requested.load(std::memory_order_relaxed);
+        result.error_message = "Unknown native exception during llama.cpp inference.";
+        return result;
+    }
+}
+
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL
@@ -191,21 +640,29 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
     JNIEnv * env,
     jclass /*clazz*/
 ) {
-    // Local inference currently always runs on CPU (n_gpu_layers = 0, mtmd use_gpu = false).
-    std::call_once(g_backend_once, []() {
-        llama_backend_init();
-    });
+    ensure_backend_initialized();
 
-    std::string info = "CPU";
-    const size_t dev_count = ggml_backend_dev_count();
-    for (size_t i = 0; i < dev_count; ++i) {
-        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-        if (dev == nullptr) {
-            continue;
-        }
-        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
-            continue;
-        }
+    const auto gpus = list_gpu_devices();
+    const auto mode = static_cast<ExecutionMode>(g_last_execution_mode.load(std::memory_order_relaxed));
+
+    std::string info;
+    switch (mode) {
+        case ExecutionMode::kVulkan:
+            info = "Vulkan";
+            break;
+        case ExecutionMode::kVulkanLlmCpuVision:
+            info = "Vulkan (CPU vision)";
+            break;
+        case ExecutionMode::kCpu:
+            info = "CPU";
+            break;
+        case ExecutionMode::kUnknown:
+        default:
+            info = gpus.empty() ? "CPU" : "Vulkan";
+            break;
+    }
+
+    for (ggml_backend_dev_t dev : gpus) {
         const char * name = ggml_backend_dev_name(dev);
         const char * description = ggml_backend_dev_description(dev);
         info += "\nGPU\t";
@@ -240,17 +697,7 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
     jobject j_callback
 ) {
     g_cancel_requested.store(false, std::memory_order_relaxed);
-
-    std::call_once(g_backend_once, []() {
-        llama_backend_init();
-    });
-
-    const std::string model_path = jstring_to_utf8(env, j_model_path);
-    const std::string mmproj_path = jstring_to_utf8(env, j_mmproj_path);
-    const std::string system_prompt = jstring_to_utf8(env, j_system_prompt);
-    const std::string user_prompt = jstring_to_utf8(env, j_user_prompt);
-    const std::string assistant_prefix = jstring_to_utf8(env, j_assistant_prefix);
-    const std::string gbnf_grammar = jstring_to_utf8(env, j_gbnf_grammar);
+    ensure_backend_initialized();
 
     if (image_width <= 0 || image_height <= 0 || j_rgb_bytes == nullptr) {
         throw_runtime_exception(env, "Invalid image dimensions or empty RGB buffer.");
@@ -263,6 +710,24 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
         throw_runtime_exception(env, "RGB buffer is smaller than width * height * 3.");
         return nullptr;
     }
+
+    ExtractionConfig cfg;
+    cfg.model_path = jstring_to_utf8(env, j_model_path);
+    cfg.mmproj_path = jstring_to_utf8(env, j_mmproj_path);
+    cfg.system_prompt = jstring_to_utf8(env, j_system_prompt);
+    cfg.user_prompt = jstring_to_utf8(env, j_user_prompt);
+    cfg.assistant_prefix = jstring_to_utf8(env, j_assistant_prefix);
+    cfg.gbnf_grammar = jstring_to_utf8(env, j_gbnf_grammar);
+    cfg.image_width = static_cast<int32_t>(image_width);
+    cfg.image_height = static_cast<int32_t>(image_height);
+    cfg.n_threads = static_cast<int32_t>(n_threads);
+    cfg.n_ctx = static_cast<int32_t>(n_ctx);
+    cfg.temperature = static_cast<float>(temperature);
+    cfg.top_k = static_cast<int32_t>(top_k);
+    cfg.top_p = static_cast<float>(top_p);
+    cfg.min_p = static_cast<float>(min_p);
+    cfg.repeat_penalty = static_cast<float>(repeat_penalty);
+    cfg.max_tokens = static_cast<int32_t>(max_tokens);
 
     CallbackContext cb_ctx;
     cb_ctx.env = env;
@@ -284,306 +749,26 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
         reinterpret_cast<jbyte *>(rgb_copy.data())
     );
 
-    llama_model * model = nullptr;
-    llama_context * lctx = nullptr;
-    mtmd_context * mctx = nullptr;
-    mtmd_bitmap * bitmap = nullptr;
-    mtmd_input_chunks * chunks = nullptr;
-    llama_sampler * sampler = nullptr;
-    llama_batch_ext * gen_batch = nullptr;
+    const bool has_gpu = !list_gpu_devices().empty();
+    ExtractionAttemptResult attempt =
+        run_extraction_attempt(cfg, rgb_copy, /*use_gpu=*/has_gpu, cb_ctx);
 
-    auto cleanup = [&]() {
-        if (gen_batch != nullptr) {
-            llama_batch_ext_free(gen_batch);
-            gen_batch = nullptr;
-        }
-        if (sampler != nullptr) {
-            llama_sampler_free(sampler);
-            sampler = nullptr;
-        }
-        if (chunks != nullptr) {
-            mtmd_input_chunks_free(chunks);
-            chunks = nullptr;
-        }
-        if (bitmap != nullptr) {
-            mtmd_bitmap_free(bitmap);
-            bitmap = nullptr;
-        }
-        if (mctx != nullptr) {
-            mtmd_free(mctx);
-            mctx = nullptr;
-        }
-        if (lctx != nullptr) {
-            llama_free(lctx);
-            lctx = nullptr;
-        }
-        if (model != nullptr) {
-            llama_model_free(model);
-            model = nullptr;
-        }
-    };
-
-    const int32_t safe_threads = std::max<int32_t>(1, n_threads);
-    const uint32_t safe_ctx = static_cast<uint32_t>(std::max<int32_t>(1024, n_ctx));
-    const uint32_t batch_size = 1024;
-
-    // 1. Load language model GGUF (0% -> 75% of model-load progress bar)
-    cb_ctx.progress_offset = 0.0f;
-    cb_ctx.progress_scale = 0.75f;
-    notify_stage(cb_ctx, kStageLoadingModel, 0.0f, 0, "");
-
-    llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0; // CPU-only for broad Android & F-Droid compatibility
-    mparams.progress_callback = model_progress_callback;
-    mparams.progress_callback_user_data = &cb_ctx;
-
-    model = llama_model_load_from_file(model_path.c_str(), mparams);
-    if (model == nullptr) {
-        cleanup();
-        if (g_cancel_requested.load(std::memory_order_relaxed)) {
-            throw_runtime_exception(env, "Inference cancelled while loading model.");
-        } else {
-            throw_runtime_exception(env, "Failed to load GGUF model: " + model_path);
-        }
-        return nullptr;
-    }
-
-    // 2. Initialize llama context
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = safe_ctx;
-    cparams.n_batch = batch_size;
-    cparams.n_ubatch = batch_size;
-    cparams.n_threads = safe_threads;
-    cparams.n_threads_batch = safe_threads;
-    cparams.abort_callback = decode_abort_callback;
-    cparams.abort_callback_data = nullptr;
-
-    lctx = llama_init_from_model(model, cparams);
-    if (lctx == nullptr) {
-        cleanup();
-        throw_runtime_exception(env, "Failed to allocate llama context (device may be low on RAM).");
-        return nullptr;
-    }
-
-    // 3. Load multimodal vision projector (mmproj GGUF, 75% -> 100%)
-    cb_ctx.progress_offset = 0.75f;
-    cb_ctx.progress_scale = 0.25f;
-
-    mtmd_context_params mtmd_params = mtmd_context_params_default();
-    mtmd_params.use_gpu = false;
-    mtmd_params.n_threads = safe_threads;
-    mtmd_params.warmup = false;
-    mtmd_params.print_timings = false;
-    mtmd_params.progress_callback = model_progress_callback;
-    mtmd_params.progress_callback_user_data = &cb_ctx;
-
-    {
-        const int32_t n_ubatch = static_cast<int32_t>(llama_n_ubatch(lctx));
-        const auto mem = mtmd_get_memory_usage(mmproj_path.c_str(), mtmd_params);
-        if (mem.use_non_causal && mem.image_max_tokens > n_ubatch) {
-            mtmd_params.image_max_tokens = n_ubatch;
-            if (mtmd_params.image_min_tokens > n_ubatch) {
-                mtmd_params.image_min_tokens = n_ubatch;
-            }
-        }
-    }
-
-    mctx = mtmd_init_from_file(mmproj_path.c_str(), model, mtmd_params);
-    if (mctx == nullptr) {
-        cleanup();
-        if (g_cancel_requested.load(std::memory_order_relaxed)) {
-            throw_runtime_exception(env, "Inference cancelled while loading vision projector.");
-        } else {
-            throw_runtime_exception(env, "Failed to load multimodal projector: " + mmproj_path);
-        }
-        return nullptr;
-    }
-
-    if (!mtmd_support_vision(mctx)) {
-        cleanup();
-        throw_runtime_exception(env, "Loaded multimodal projector does not support vision inputs.");
-        return nullptr;
-    }
-
-    notify_stage(cb_ctx, kStageLoadingModel, 1.0f, 0, "");
-
-    // 4. Tokenize prompt + image and run vision encoding / prompt evaluation
-    notify_stage(cb_ctx, kStageEncodingImage, 0.0f, 0, "");
-
-    bitmap = mtmd_bitmap_init(
-        static_cast<uint32_t>(image_width),
-        static_cast<uint32_t>(image_height),
-        rgb_copy.data()
-    );
-    if (bitmap == nullptr) {
-        cleanup();
-        throw_runtime_exception(env, "Failed to initialize mtmd bitmap.");
-        return nullptr;
-    }
-
-    const std::string formatted_prompt = build_chatml_prompt(
-        system_prompt,
-        user_prompt,
-        assistant_prefix,
-        mtmd_default_marker()
-    );
-
-    mtmd_input_text input_text{};
-    input_text.text = formatted_prompt.c_str();
-    input_text.text_len = formatted_prompt.size();
-    input_text.add_special = true;
-    input_text.parse_special = true;
-
-    const mtmd_bitmap * bitmaps[1] = {bitmap};
-    chunks = mtmd_input_chunks_init();
-    const int32_t tok_res = mtmd_tokenize(mctx, chunks, &input_text, bitmaps, 1);
-    if (tok_res != 0) {
-        cleanup();
-        throw_runtime_exception(env, "mtmd_tokenize failed with code " + std::to_string(tok_res));
-        return nullptr;
-    }
-
-    llama_pos n_past = 0;
-    const int32_t eval_res = mtmd_helper_eval_chunks(
-        mctx,
-        lctx,
-        chunks,
-        0,
-        0,
-        static_cast<int32_t>(batch_size),
-        true,
-        &n_past
-    );
-    if (eval_res != 0) {
-        cleanup();
-        if (g_cancel_requested.load(std::memory_order_relaxed)) {
-            throw_runtime_exception(env, "Inference cancelled during image encoding.");
-        } else {
-            throw_runtime_exception(env, "mtmd_helper_eval_chunks failed with code " + std::to_string(eval_res));
-        }
-        return nullptr;
-    }
-
-    // Vision bitmap and chunks are no longer needed once embeddings are in the KV cache.
-    mtmd_input_chunks_free(chunks);
-    chunks = nullptr;
-    mtmd_bitmap_free(bitmap);
-    bitmap = nullptr;
-    rgb_copy.clear();
-    rgb_copy.shrink_to_fit();
-
-    // 5. Build constrained sampler chain (GBNF JSON grammar + Liquid AI recommended params)
-    const llama_vocab * vocab = llama_model_get_vocab(model);
-    llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-    sampler = llama_sampler_chain_init(sparams);
-
-    if (!gbnf_grammar.empty()) {
-        llama_sampler * grammar_sampler = llama_sampler_init_grammar(vocab, gbnf_grammar.c_str(), "root");
-        if (grammar_sampler != nullptr) {
-            llama_sampler_chain_add(sampler, grammar_sampler);
-        } else {
-            __android_log_print(ANDROID_LOG_WARN, kLogTag, "Failed to initialize GBNF grammar; continuing unconstrained.");
-        }
-    }
-
-    if (repeat_penalty > 1.0f) {
-        llama_sampler_chain_add(
-            sampler,
-            llama_sampler_init_penalties(
-                llama_vocab_n_tokens(vocab),
-                64,
-                repeat_penalty,
-                0.0f,
-                0.0f
-            )
+    if (!attempt.success && attempt.can_fallback_to_cpu &&
+        !g_cancel_requested.load(std::memory_order_relaxed)) {
+        __android_log_print(
+            ANDROID_LOG_WARN,
+            kLogTag,
+            "Vulkan GPU inference failed (%s); falling back to CPU.",
+            attempt.error_message.c_str()
         );
+        attempt = run_extraction_attempt(cfg, rgb_copy, /*use_gpu=*/false, cb_ctx);
     }
 
-    if (temperature <= 0.0f) {
-        llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
-    } else {
-        if (top_k > 0) {
-            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(top_k));
-        }
-        if (top_p > 0.0f && top_p < 1.0f) {
-            llama_sampler_chain_add(sampler, llama_sampler_init_top_p(top_p, 1));
-        }
-        if (min_p > 0.0f) {
-            llama_sampler_chain_add(sampler, llama_sampler_init_min_p(min_p, 1));
-        }
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(temperature));
-        llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
-    }
-
-    // 6. Autoregressive token generation loop
-    gen_batch = llama_batch_ext_init(lctx);
-    if (gen_batch == nullptr) {
-        cleanup();
-        throw_runtime_exception(env, "Failed to allocate llama_batch_ext.");
+    if (!attempt.success) {
+        throw_runtime_exception(env, attempt.error_message);
         return nullptr;
     }
 
-    std::string generated_utf8;
-    std::string pending_utf8;
-    const int32_t token_limit = std::max<int32_t>(64, max_tokens);
-    std::vector<char> piece_buf(256);
-
-    notify_stage(cb_ctx, kStageGenerating, 0.0f, 0, "");
-
-    for (int32_t step = 0; step < token_limit; ++step) {
-        if (g_cancel_requested.load(std::memory_order_relaxed)) {
-            cleanup();
-            throw_runtime_exception(env, "Inference cancelled by user.");
-            return nullptr;
-        }
-
-        if (static_cast<uint32_t>(n_past) >= safe_ctx - 1) {
-            break;
-        }
-
-        const llama_token token = llama_sampler_sample(sampler, lctx, -1);
-        if (llama_vocab_is_eog(vocab, token)) {
-            break;
-        }
-
-        int32_t piece_len = llama_token_to_piece(vocab, token, piece_buf.data(), static_cast<int32_t>(piece_buf.size()), 0, false);
-        if (piece_len < 0) {
-            piece_buf.resize(static_cast<size_t>(-piece_len) + 1);
-            piece_len = llama_token_to_piece(vocab, token, piece_buf.data(), static_cast<int32_t>(piece_buf.size()), 0, false);
-        }
-
-        if (piece_len > 0) {
-            pending_utf8.append(piece_buf.data(), static_cast<size_t>(piece_len));
-            const std::string complete = drain_valid_utf8(pending_utf8);
-            if (!complete.empty()) {
-                generated_utf8 += complete;
-                notify_stage(cb_ctx, kStageGenerating, 0.0f, step + 1, complete);
-            }
-        }
-
-        llama_batch_ext_clear(gen_batch);
-        const int32_t batch_idx = llama_batch_ext_add_token(gen_batch, 0, token);
-        if (batch_idx < 0 ||
-            !llama_batch_ext_set_pos(gen_batch, batch_idx, &n_past) ||
-            !llama_batch_ext_set_output_logits(gen_batch, batch_idx, true)) {
-            cleanup();
-            throw_runtime_exception(env, "Failed to populate llama_batch_ext.");
-            return nullptr;
-        }
-
-        const int32_t dec_res = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, gen_batch);
-        if (dec_res != 0) {
-            cleanup();
-            if (g_cancel_requested.load(std::memory_order_relaxed)) {
-                throw_runtime_exception(env, "Inference cancelled during generation.");
-            } else {
-                throw_runtime_exception(env, "llama_process decode failed with code " + std::to_string(dec_res));
-            }
-            return nullptr;
-        }
-        n_past += 1;
-    }
-
-    cleanup();
-    return env->NewStringUTF(generated_utf8.c_str());
+    g_last_execution_mode.store(static_cast<int>(attempt.execution_mode), std::memory_order_relaxed);
+    return env->NewStringUTF(attempt.generated_utf8.c_str());
 }

@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import de.lukasneugebauer.nextcloudcookbook.category.domain.repository.CategoryRepository
+import de.lukasneugebauer.nextcloudcookbook.core.util.DataResult
+import de.lukasneugebauer.nextcloudcookbook.recipe.util.RecipeConstants.UNCATEGORIZED_RECIPE
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.ScannedRecipeDraftStore
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmImagePreprocessor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
@@ -88,6 +91,7 @@ class ScanRecipeViewModel
         private val imagePreprocessor: VlmImagePreprocessor,
         private val recipeExtractor: VlmRecipeExtractor,
         private val draftStore: ScannedRecipeDraftStore,
+        private val categoryRepository: CategoryRepository,
     ) : ViewModel() {
         private val _uiState =
             MutableStateFlow(
@@ -99,9 +103,20 @@ class ScanRecipeViewModel
 
         private var previewJob: Job? = null
         private var extractionJob: Job? = null
+        private var existingCategories: List<String> = emptyList()
 
         init {
             modelRepository.refreshInstalledStates()
+            categoryRepository
+                .getCategories()
+                .onEach { result ->
+                    if (result is DataResult.Success) {
+                        existingCategories =
+                            result.data
+                                .map { it.name.trim() }
+                                .filter { it.isNotEmpty() && it != UNCATEGORIZED_RECIPE }
+                    }
+                }.launchIn(viewModelScope)
             combine(
                 modelRepository.selectedModelIdFlow,
                 modelRepository.modelStates,
@@ -300,6 +315,7 @@ class ScanRecipeViewModel
                                 cropRect = cropRect,
                                 rotationDegrees = rotationDegrees,
                                 selection = activeSelection,
+                                existingCategories = existingCategories,
                                 onProgress = { progress ->
                                     _uiState.update { state ->
                                         val extracting = state.step as? ScanRecipeStep.Extracting ?: return@update state

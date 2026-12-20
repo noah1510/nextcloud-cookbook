@@ -269,20 +269,62 @@ class OpenAiCompatibleConfigTest {
         listOf("name", "description", "category").forEach { field ->
             val fieldSchema = properties.getAsJsonObject(field)
             assertEquals("string", fieldSchema.get("type").asString)
+            assertTrue("Missing description for $field", fieldSchema.get("description").asString.isNotBlank())
         }
         listOf("keywords", "tools", "ingredients", "instructions").forEach { field ->
             val arraySchema = properties.getAsJsonObject(field)
             assertEquals("array", arraySchema.get("type").asString)
             assertEquals("string", arraySchema.getAsJsonObject("items").get("type").asString)
+            assertTrue("Missing description for $field", arraySchema.get("description").asString.isNotBlank())
         }
         listOf("servings", "prepTimeMinutes", "cookTimeMinutes", "totalTimeMinutes").forEach { field ->
+            val fieldSchema = properties.getAsJsonObject(field)
             val types =
-                properties
-                    .getAsJsonObject(field)
+                fieldSchema
                     .getAsJsonArray("anyOf")
                     .map { it.asJsonObject.get("type").asString }
             assertEquals(setOf("integer", "null"), types.toSet())
+            assertTrue("Missing description for $field", fieldSchema.get("description").asString.isNotBlank())
         }
+    }
+
+    @Test
+    fun `includes existing categories in remote responses prompt and schema description`() {
+        val config =
+            OpenAiCompatibleConfig(
+                baseUrl = "https://api.openai.com",
+                apiKey = "sk-test",
+                modelId = "gpt-4o-mini",
+            )
+        val payload =
+            OpenAiCompatibleVlmClient.buildResponsesRequestJson(
+                config = config,
+                imageBase64 = "QUJD",
+                existingCategories = listOf("Backen", "Hauptgerichte"),
+            )
+        val root = JsonParser.parseString(payload).asJsonObject
+        val userText =
+            root
+                .getAsJsonArray("input")
+                .single()
+                .asJsonObject
+                .getAsJsonArray("content")
+                .get(0)
+                .asJsonObject
+                .get("text")
+                .asString
+        val categoryDescription =
+            root
+                .getAsJsonObject("text")
+                .getAsJsonObject("format")
+                .getAsJsonObject("schema")
+                .getAsJsonObject("properties")
+                .getAsJsonObject("category")
+                .get("description")
+                .asString
+
+        assertTrue(userText.contains("Backen, Hauptgerichte"))
+        assertTrue(categoryDescription.contains("Backen, Hauptgerichte"))
     }
 
     @Test

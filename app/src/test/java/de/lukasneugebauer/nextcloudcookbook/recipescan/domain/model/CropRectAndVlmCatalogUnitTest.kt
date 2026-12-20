@@ -35,9 +35,11 @@ class CropRectAndVlmCatalogUnitTest {
 
     @Test
     fun `model catalog contains valid official Hugging Face GGUF and mmproj artifacts`() {
-        assertTrue(VlmModelCatalog.allModels.isNotEmpty())
+        assertEquals(listOf(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0), VlmModelCatalog.allModels)
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById(null))
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById("unknown-id"))
+        assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById("lfm2.5-vl-1.6b-q4_0"))
+        assertTrue("lfm2.5-vl-1.6b-q4_0" in VlmModelCatalog.retiredModelIds)
 
         val sha256Regex = Regex("^[0-9a-f]{64}$")
         VlmModelCatalog.allModels.forEach { spec ->
@@ -88,23 +90,38 @@ class CropRectAndVlmCatalogUnitTest {
     }
 
     @Test
-    fun `recipe GBNF grammar defines root rule and all schema keys`() {
+    fun `recipe GBNF grammar defines root rule and schema keys in extraction order`() {
         val grammar = RecipeJsonGrammar.GBNF
         assertTrue(grammar.contains("root ::="))
-        listOf(
-            "name",
-            "description",
-            "servings",
-            "prepTimeMinutes",
-            "cookTimeMinutes",
-            "totalTimeMinutes",
-            "category",
-            "keywords",
-            "tools",
-            "ingredients",
-            "instructions",
-        ).forEach { field ->
-            assertTrue("Grammar missing field '$field'", grammar.contains("\\\"$field\\\""))
+        val positions =
+            RecipeJsonGrammar.FIELD_ORDER.map { field ->
+                val index = grammar.indexOf("\\\"$field\\\"")
+                assertTrue("Grammar missing field '$field'", index >= 0)
+                index
+            }
+        assertEquals("GBNF key order must match FIELD_ORDER", positions.sorted(), positions)
+        assertTrue(
+            RecipeJsonGrammar.FIELD_ORDER.indexOf("instructions") <
+                RecipeJsonGrammar.FIELD_ORDER.indexOf("description"),
+        )
+        assertTrue(
+            RecipeJsonGrammar.FIELD_ORDER.indexOf("ingredients") <
+                RecipeJsonGrammar.FIELD_ORDER.indexOf("tools"),
+        )
+    }
+
+    @Test
+    fun `user prompt includes explicit field descriptions and optional existing categories`() {
+        val defaultPrompt = RecipeJsonGrammar.USER_PROMPT
+        RecipeJsonGrammar.FIELD_ORDER.forEach { field ->
+            assertTrue("Prompt missing field '$field'", defaultPrompt.contains("- $field ("))
         }
+        assertTrue(defaultPrompt.contains("Never copy or repeat preparation instructions"))
+        assertTrue(defaultPrompt.contains("Never include ingredients, dough, or food items"))
+        assertTrue(defaultPrompt.contains("Never list individual ingredients here"))
+
+        val withCategories =
+            RecipeJsonGrammar.buildUserPrompt(listOf("  Backen ", "Suppen", "Backen", ""))
+        assertTrue(withCategories.contains("Backen, Suppen"))
     }
 }

@@ -47,10 +47,24 @@ class ScannedRecipeParser {
                         null
                     }
 
+            val instructions =
+                parseStringList(
+                    obj.firstPresent("instructions", "recipeInstructions", "steps"),
+                    stripListPrefix = true,
+                    deduplicate = false,
+                )
+            val rawDescription = parseString(obj.firstPresent("description", "summary"))
+            val description =
+                if (isDuplicateOfInstructions(rawDescription, instructions)) {
+                    ""
+                } else {
+                    rawDescription
+                }
+
             val draft =
                 ScannedRecipeDraft(
                     name = parseString(obj.firstPresent("name", "title")),
-                    description = parseString(obj.firstPresent("description", "summary")),
+                    description = description,
                     servings = parseServings(obj.firstPresent("servings", "recipeYield", "yield", "portions")),
                     prepTimeMinutes = prepMinutes,
                     cookTimeMinutes = cookMinutes,
@@ -74,12 +88,7 @@ class ScannedRecipeParser {
                             stripListPrefix = true,
                             deduplicate = false,
                         ),
-                    instructions =
-                        parseStringList(
-                            obj.firstPresent("instructions", "recipeInstructions", "steps"),
-                            stripListPrefix = true,
-                            deduplicate = false,
-                        ),
+                    instructions = instructions,
                 )
 
             if (draft.isEmpty) {
@@ -203,6 +212,19 @@ class ScannedRecipeParser {
             }
         }
         return null
+    }
+
+    private fun isDuplicateOfInstructions(
+        description: String,
+        instructions: List<String>,
+    ): Boolean {
+        if (description.isEmpty() || instructions.isEmpty()) return false
+        val normalizedDescription = description.lowercase(Locale.ROOT)
+        if (instructions.any { it.lowercase(Locale.ROOT) == normalizedDescription }) {
+            return true
+        }
+        val joined = instructions.joinToString(separator = " ").lowercase(Locale.ROOT)
+        return joined == normalizedDescription
     }
 
     private fun parseString(element: JsonElement?): String {

@@ -14,6 +14,7 @@ interface VlmRecipeExtractor {
         cropRect: CropRect,
         rotationDegrees: Int,
         selection: VlmModelSelection,
+        existingCategories: List<String> = emptyList(),
         onProgress: (VlmInferenceProgress) -> Unit,
     ): Result<ScannedRecipeDraft>
 

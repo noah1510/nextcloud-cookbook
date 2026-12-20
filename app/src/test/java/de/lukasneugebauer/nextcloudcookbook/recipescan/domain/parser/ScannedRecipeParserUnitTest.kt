@@ -127,6 +127,37 @@ class ScannedRecipeParserUnitTest {
     }
 
     @Test
+    fun `clears description when model duplicates first instruction verbatim`() {
+        val raw =
+            """
+            {
+              "name": "Zimtsterne",
+              "servings": null,
+              "ingredients": ["250 g Haferflocken", "100 g Mehl"],
+              "instructions": [
+                "Einen Teil der Haferflocken in der Pfanne anrösten und mit den übrigen Zutaten verkneten.",
+                "Bei 190 Grad 8-10 min backen."
+              ],
+              "description": "Einen Teil der Haferflocken in der Pfanne anrösten und mit den übrigen Zutaten verkneten.",
+              "prepTimeMinutes": null,
+              "cookTimeMinutes": 10,
+              "totalTimeMinutes": null,
+              "tools": ["Pfanne"],
+              "category": "Gebäck",
+              "keywords": ["Weihnachten", "Plätzchen"]
+            }
+            """.trimIndent()
+
+        val draft = parser.parse(raw).getOrThrow()
+        assertEquals("", draft.description)
+        assertEquals(2, draft.instructions.size)
+        assertNull(draft.prepTimeMinutes)
+        assertEquals(10, draft.cookTimeMinutes)
+        assertNull(draft.totalTimeMinutes)
+        assertEquals(listOf("Pfanne"), draft.tools)
+    }
+
+    @Test
     fun `fails cleanly on empty recipe or invalid JSON`() {
         assertTrue(parser.parse("No JSON at all").isFailure)
         assertTrue(parser.parse("{invalid json").isFailure)

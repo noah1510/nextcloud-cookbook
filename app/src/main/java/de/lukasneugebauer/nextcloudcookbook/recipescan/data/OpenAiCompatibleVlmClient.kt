@@ -122,6 +122,7 @@ class OpenAiCompatibleVlmClient
         suspend fun extractRecipeJson(
             config: OpenAiCompatibleConfig,
             imageBase64: String,
+            existingCategories: List<String> = emptyList(),
         ): String {
             if (!config.isConfigured) {
                 throw OpenAiCompatibleApiException("Configure an OpenAI-compatible endpoint and model first.")
@@ -136,6 +137,7 @@ class OpenAiCompatibleVlmClient
                     imageBase64 = imageBase64,
                     includeTemperature = includeTemperature,
                     responseFormat = responseFormat,
+                    existingCategories = existingCategories,
                 )
             }
         }
@@ -378,7 +380,10 @@ class OpenAiCompatibleVlmClient
                 return (INITIAL_TRANSIENT_RETRY_DELAY_MS * multiplier).coerceAtMost(MAX_RETRY_AFTER_MS)
             }
 
-            private fun buildTextConfig(format: ResponseFormat): JsonObject? {
+            private fun buildTextConfig(
+                format: ResponseFormat,
+                existingCategories: List<String> = emptyList(),
+            ): JsonObject? {
                 val formatObj =
                     when (format) {
                         ResponseFormat.JSON_SCHEMA ->
@@ -386,7 +391,7 @@ class OpenAiCompatibleVlmClient
                                 addProperty("type", "json_schema")
                                 addProperty("name", RecipeResponseSchema.NAME)
                                 addProperty("strict", true)
-                                add("schema", RecipeResponseSchema.schema)
+                                add("schema", RecipeResponseSchema.buildSchema(existingCategories))
                             }
                         ResponseFormat.JSON_OBJECT ->
                             JsonObject().apply { addProperty("type", "json_object") }
@@ -401,12 +406,13 @@ class OpenAiCompatibleVlmClient
                 imageBase64: String,
                 includeTemperature: Boolean = true,
                 responseFormat: ResponseFormat = ResponseFormat.JSON_SCHEMA,
+                existingCategories: List<String> = emptyList(),
             ): String {
                 val userContent = JsonArray()
                 userContent.add(
                     JsonObject().apply {
                         addProperty("type", "input_text")
-                        addProperty("text", RecipeJsonGrammar.USER_PROMPT)
+                        addProperty("text", RecipeJsonGrammar.buildUserPrompt(existingCategories))
                     },
                 )
                 userContent.add(
@@ -432,7 +438,7 @@ class OpenAiCompatibleVlmClient
                             addProperty("temperature", DEFAULT_TEMPERATURE)
                         }
                         addProperty("stream", false)
-                        buildTextConfig(responseFormat)?.let { add("text", it) }
+                        buildTextConfig(responseFormat, existingCategories)?.let { add("text", it) }
                         add("input", input)
                     }.toString()
             }

@@ -11,16 +11,15 @@ This document describes the prototype implementation for creating Nextcloud Cook
   - Zero Google ML Kit, zero Play Services, and zero proprietary/closed SDK dependencies (no closed LEAP SDK).
   - Model weights (~1.2 GB) are **not bundled** in the APK; users opt in and download/verify/delete them in app-private storage (`filesDir/vlm_models/`).
 
-## Supported Models (Official Hugging Face GGUF + `mmproj`)
+## Supported Model (Official Hugging Face GGUF + `mmproj`)
 
 | Model | GGUF Weights | Vision Projector (`mmproj`) | Total Download | Recommended RAM | Notes |
 | --- | --- | --- | --- | --- | --- |
 | **LFM3-VL-2B (QAD Q4_0)** *(Recommended)* | `LFM3-VL-2B-QAD-Q4_0.gguf` (1001.0 MB) | `mmproj-LFM3-VL-2B-Q8_0.gguf` (193.6 MB) | **~1.17 GiB** (1.25 GB) | **6 GB+** (~2.6 GB inference peak) | Quantization-Aware Distillation checkpoint; multilingual incl. DE/EN/FR/ES/IT; prefilled `<think></think>` disables chain-of-thought for fast JSON output. |
-| **LFM2.5-VL-1.6B (Q4_0)** *(Alternative)* | `LFM2.5-VL-1.6B-Q4_0.gguf` (663.5 MB) | `mmproj-LFM2.5-VL-1.6b-Q8_0.gguf` (556.1 MB) | **~1.19 GiB** (1.28 GB) | **4–6 GB+** (~2.3 GB inference peak) | Lighter language backbone for older mid-range devices. |
 
-Both models are downloaded directly from official Liquid AI Hugging Face repositories (`LiquidAI/LFM3-VL-2B-GGUF` and `LiquidAI/LFM2.5-VL-1.6B-GGUF`) with HTTP `Range` resume support and SHA-256 checksum verification before activation.
+The model is downloaded directly from the official Liquid AI Hugging Face repository (`LiquidAI/LFM3-VL-2B-GGUF`) with HTTP `Range` resume support and SHA-256 checksum verification before activation.
 
-> **Model License Note**: Both LFM3-VL-2B and LFM2.5-VL-1.6B are released under the **LFM Open License v1.0**. Because weights are downloaded optionally by the user at runtime and never bundled in the APK, the app binary itself remains MIT-licensed.
+> **Model License Note**: LFM3-VL-2B is released under the **LFM Open License v1.0**. Because weights are downloaded optionally by the user at runtime and never bundled in the APK, the app binary itself remains MIT-licensed.
 
 ## OpenAI-Compatible API (Optional)
 
@@ -92,7 +91,7 @@ For **F-Droid builds**, `llama.cpp` can be declared as a `srclibs` entry pointin
 ## Known Limitations & Open Points
 
 1. **Device RAM & Performance**:
-   - Running a 1.6B–2B quantized VLM + `mmproj` on CPU requires roughly **2.3–2.8 GB of peak RAM** (devices with **6 GB+ total RAM** are recommended for `LFM3-VL-2B`; 4 GB devices may trigger Android's Low Memory Killer during heavy background load).
+   - Running a 2B quantized VLM + `mmproj` on CPU requires roughly **2.6 GB of peak RAM** (devices with **6 GB+ total RAM** are recommended for `LFM3-VL-2B`; 4 GB devices may trigger Android's Low Memory Killer during heavy background load).
    - Vision encoding (`mtmd_helper_eval_chunks`) on CPU takes ~5–20 seconds depending on SoC and cropped image resolution; JSON generation typically runs at ~5–15 tokens/s on modern `arm64-v8a` phones (roughly 20–60 seconds total per recipe).
    - GPU offloading via `ggml-vulkan` (`n_gpu_layers = -1`, `offload_kqv = true`, `op_offload = true`, `mtmd_params.use_gpu = true`) is enabled automatically whenever a Vulkan 1.2 GPU/iGPU is available on Android, with automatic fallback to CPU for the vision projector or full inference if a device lacks Vulkan support or encounters a driver/memory failure.
 2. **Cold Model Reload per Scan**:

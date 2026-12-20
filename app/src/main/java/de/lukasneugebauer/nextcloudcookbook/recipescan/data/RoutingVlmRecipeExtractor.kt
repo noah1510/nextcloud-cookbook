@@ -23,6 +23,7 @@ class RoutingVlmRecipeExtractor
             cropRect: CropRect,
             rotationDegrees: Int,
             selection: VlmModelSelection,
+            existingCategories: List<String>,
             onProgress: (VlmInferenceProgress) -> Unit,
         ): Result<ScannedRecipeDraft> =
             when (selection) {
@@ -32,6 +33,7 @@ class RoutingVlmRecipeExtractor
                         cropRect = cropRect,
                         rotationDegrees = rotationDegrees,
                         modelSpec = selection.spec,
+                        existingCategories = existingCategories,
                         onProgress = onProgress,
                     )
 
@@ -41,6 +43,7 @@ class RoutingVlmRecipeExtractor
                         cropRect = cropRect,
                         rotationDegrees = rotationDegrees,
                         config = selection.config,
+                        existingCategories = existingCategories,
                         onProgress = onProgress,
                     )
             }

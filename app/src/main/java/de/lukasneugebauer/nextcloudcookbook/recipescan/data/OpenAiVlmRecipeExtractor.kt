@@ -29,6 +29,7 @@ class OpenAiVlmRecipeExtractor
             cropRect: CropRect,
             rotationDegrees: Int,
             config: OpenAiCompatibleConfig,
+            existingCategories: List<String> = emptyList(),
             onProgress: (VlmInferenceProgress) -> Unit,
         ): Result<ScannedRecipeDraft> =
             withContext(Dispatchers.IO) {
@@ -56,6 +57,7 @@ class OpenAiVlmRecipeExtractor
                         client.extractRecipeJson(
                             config = config,
                             imageBase64 = imageBase64,
+                            existingCategories = existingCategories,
                         )
 
                     coroutineContext.ensureActive()

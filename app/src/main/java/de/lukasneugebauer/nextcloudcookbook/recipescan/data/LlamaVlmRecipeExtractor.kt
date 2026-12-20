@@ -40,6 +40,7 @@ class LlamaVlmRecipeExtractor
             cropRect: CropRect,
             rotationDegrees: Int,
             modelSpec: VlmModelSpec,
+            existingCategories: List<String> = emptyList(),
             onProgress: (VlmInferenceProgress) -> Unit,
         ): Result<ScannedRecipeDraft> =
             withContext(Dispatchers.IO) {
@@ -82,7 +83,7 @@ class LlamaVlmRecipeExtractor
                             imageWidth = preparedImage.width,
                             imageHeight = preparedImage.height,
                             systemPrompt = RecipeJsonGrammar.SYSTEM_PROMPT,
-                            userPrompt = RecipeJsonGrammar.USER_PROMPT,
+                            userPrompt = RecipeJsonGrammar.buildUserPrompt(existingCategories),
                             assistantPrefix = modelSpec.disableThinkingPrefix,
                             gbnfGrammar = RecipeJsonGrammar.GBNF,
                             nThreads = nThreads,

@@ -73,7 +73,7 @@ class VlmModelRepository
         private val activeJobs = mutableMapOf<String, Job>()
 
         val selectedModelIdFlow: Flow<String> =
-            preferencesManager.preferencesFlow.map { it.selectedVlmModelId }
+            preferencesManager.preferencesFlow.map { VlmModelCatalog.findById(it.selectedVlmModelId).id }
 
         val useOpenAiCompatibleFlow: Flow<Boolean> =
             preferencesManager.preferencesFlow.map { it.useOpenAiCompatible }
@@ -89,6 +89,19 @@ class VlmModelRepository
 
         init {
             refreshInstalledStates()
+            pruneRetiredModels()
+        }
+
+        private fun pruneRetiredModels() {
+            applicationScope.launch(Dispatchers.IO) {
+                VlmModelCatalog.retiredModelIds.forEach { retiredId ->
+                    val dir = File(modelsRootDir, retiredId)
+                    if (dir.exists()) {
+                        runCatching { dir.deleteRecursively() }
+                            .onFailure { Timber.w(it, "Failed to delete retired VLM model directory $retiredId") }
+                    }
+                }
+            }
         }
 
         fun refreshInstalledStates() {

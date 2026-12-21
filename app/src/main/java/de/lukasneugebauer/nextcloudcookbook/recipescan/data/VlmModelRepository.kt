@@ -15,6 +15,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmSou
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.InstalledModelPaths
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmLocalTokenLimits
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelArtifact
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
@@ -100,7 +101,13 @@ class VlmModelRepository
                 VlmThinkingConfig(
                     enabled = preferences.localVlmThinkingEnabled,
                     effort = VlmThinkingEffort.fromStorageValue(preferences.localVlmThinkingEffort),
+                    maxThinkingTokens = VlmLocalTokenLimits.clampThinkingTokens(preferences.localVlmMaxThinkingTokens),
                 )
+            }
+
+        val localMaxOutputTokensFlow: Flow<Int> =
+            preferencesManager.preferencesFlow.map { preferences ->
+                VlmLocalTokenLimits.clampOutputTokens(preferences.localVlmMaxOutputTokens)
             }
 
         val useOpenAiCompatibleFlow: Flow<Boolean> =
@@ -211,6 +218,14 @@ class VlmModelRepository
 
         suspend fun setLocalThinkingEffort(effort: VlmThinkingEffort) {
             preferencesManager.updateLocalVlmThinkingEffort(effort.apiValue)
+        }
+
+        suspend fun setLocalMaxOutputTokens(maxTokens: Int) {
+            preferencesManager.updateLocalVlmMaxOutputTokens(VlmLocalTokenLimits.clampOutputTokens(maxTokens))
+        }
+
+        suspend fun setLocalMaxThinkingTokens(maxTokens: Int) {
+            preferencesManager.updateLocalVlmMaxThinkingTokens(VlmLocalTokenLimits.clampThinkingTokens(maxTokens))
         }
 
         suspend fun getOpenAiConfig(): OpenAiCompatibleConfig {

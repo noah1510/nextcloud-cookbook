@@ -34,6 +34,7 @@ class RoutingVlmRecipeExtractor
                         rotationDegrees = rotationDegrees,
                         modelSpec = selection.spec,
                         thinkingConfig = selection.thinkingConfig,
+                        maxOutputTokens = selection.maxOutputTokens,
                         existingCategories = existingCategories,
                         onProgress = onProgress,
                     )

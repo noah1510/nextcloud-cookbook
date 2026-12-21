@@ -18,11 +18,28 @@ class ScannedRecipeParseException(
  * (e.g. ISO-8601 or localized duration strings, serving ranges, or numbered list prefixes).
  */
 class ScannedRecipeParser {
+    internal sealed interface JsonExtractionResult {
+        data class Found(
+            val json: String,
+        ) : JsonExtractionResult
+
+        data object Truncated : JsonExtractionResult
+
+        data object NotFound : JsonExtractionResult
+    }
+
     fun parse(rawOutput: String): Result<ScannedRecipeDraft> =
         runCatching {
             val jsonString =
-                extractJsonObject(rawOutput)
-                    ?: throw ScannedRecipeParseException("Model output did not contain a JSON object.")
+                when (val extracted = extractJsonObjectWithStatus(rawOutput)) {
+                    is JsonExtractionResult.Found -> extracted.json
+                    JsonExtractionResult.Truncated ->
+                        throw ScannedRecipeParseException(
+                            "Model output was cut off before completing the JSON object. Try increasing the token limit in AI model settings.",
+                        )
+                    JsonExtractionResult.NotFound ->
+                        throw ScannedRecipeParseException("Model output did not contain a JSON object.")
+                }
 
             val element =
                 try {
@@ -100,7 +117,10 @@ class ScannedRecipeParser {
             draft
         }
 
-    internal fun extractJsonObject(rawOutput: String): String? {
+    internal fun extractJsonObject(rawOutput: String): String? =
+        (extractJsonObjectWithStatus(rawOutput) as? JsonExtractionResult.Found)?.json
+
+    internal fun extractJsonObjectWithStatus(rawOutput: String): JsonExtractionResult {
         val cleaned =
             rawOutput
                 .replace(THINK_BLOCK_REGEX, "")
@@ -109,7 +129,7 @@ class ScannedRecipeParser {
                 .trim()
 
         val startIndex = cleaned.indexOf('{')
-        if (startIndex < 0) return null
+        if (startIndex < 0) return JsonExtractionResult.NotFound
 
         var depth = 0
         var inString = false
@@ -130,13 +150,13 @@ class ScannedRecipeParser {
                     '}' -> {
                         depth--
                         if (depth == 0) {
-                            return cleaned.substring(startIndex, i + 1)
+                            return JsonExtractionResult.Found(cleaned.substring(startIndex, i + 1))
                         }
                     }
                 }
             }
         }
-        return null
+        return JsonExtractionResult.Truncated
     }
 
     internal fun parseDurationMinutes(element: JsonElement?): Int? {

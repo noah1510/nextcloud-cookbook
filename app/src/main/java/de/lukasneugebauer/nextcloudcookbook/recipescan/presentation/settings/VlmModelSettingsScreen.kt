@@ -8,6 +8,8 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -86,6 +88,7 @@ import de.lukasneugebauer.nextcloudcookbook.R
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.MainGraph
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.DefaultOutlinedTextField
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.HideBottomNavigation
+import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
 import de.lukasneugebauer.nextcloudcookbook.core.util.openInBrowser
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmSourceType
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
@@ -93,6 +96,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckId
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResult
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationTestState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmLocalTokenLimits
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
@@ -207,9 +211,18 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
             LocalModelTestCard(
                 selectedModel = selectedModel,
                 thinkingConfig = uiState.localThinkingConfig,
+                maxOutputTokens = uiState.localMaxOutputTokens,
+                maxOutputTokensInput = uiState.localMaxOutputTokensInput,
+                maxOutputTokensError = uiState.localMaxOutputTokensError,
+                maxThinkingTokensInput = uiState.localMaxThinkingTokensInput,
+                maxThinkingTokensError = uiState.localMaxThinkingTokensError,
                 testState = uiState.localTest,
                 onThinkingEnabledChange = viewModel::setLocalThinkingEnabled,
                 onThinkingEffortChange = viewModel::setLocalThinkingEffort,
+                onMaxOutputTokensInputChange = viewModel::onLocalMaxOutputTokensInputChange,
+                onSelectMaxOutputTokensPreset = viewModel::selectLocalMaxOutputTokensPreset,
+                onMaxThinkingTokensInputChange = viewModel::onLocalMaxThinkingTokensInputChange,
+                onSelectMaxThinkingTokensPreset = viewModel::selectLocalMaxThinkingTokensPreset,
                 onTestClick = viewModel::testSelectedLocalModel,
                 onCancelTestClick = viewModel::cancelLocalModelTest,
             )
@@ -937,9 +950,18 @@ internal fun OpenAiCompatibleSettingsCard(
 internal fun LocalModelTestCard(
     selectedModel: VlmModelSpec,
     thinkingConfig: VlmThinkingConfig,
+    maxOutputTokens: Int,
+    maxOutputTokensInput: String,
+    maxOutputTokensError: UiText?,
+    maxThinkingTokensInput: String,
+    maxThinkingTokensError: UiText?,
     testState: VlmConfigurationTestState,
     onThinkingEnabledChange: (Boolean) -> Unit,
     onThinkingEffortChange: (VlmThinkingEffort) -> Unit,
+    onMaxOutputTokensInputChange: (String) -> Unit,
+    onSelectMaxOutputTokensPreset: (Int) -> Unit,
+    onMaxThinkingTokensInputChange: (String) -> Unit,
+    onSelectMaxThinkingTokensPreset: (Int) -> Unit,
     onTestClick: () -> Unit,
     onCancelTestClick: () -> Unit,
 ) {
@@ -969,7 +991,39 @@ internal fun LocalModelTestCard(
                     onThinkingEnabledChange = onThinkingEnabledChange,
                     onThinkingEffortChange = onThinkingEffortChange,
                 )
+                if (thinkingConfig.enabled) {
+                    TokenLimitSelector(
+                        titleRes = R.string.vlm_settings_thinking_token_limit_title,
+                        description =
+                            stringResource(
+                                id = R.string.vlm_settings_thinking_token_limit_description,
+                                VlmLocalTokenLimits.MIN_THINKING_TOKENS,
+                                VlmLocalTokenLimits.MAX_THINKING_TOKENS,
+                            ),
+                        presets = VlmLocalTokenLimits.THINKING_PRESETS,
+                        selectedValue = thinkingConfig.maxThinkingTokens,
+                        inputValue = maxThinkingTokensInput,
+                        error = maxThinkingTokensError,
+                        onSelectPreset = onSelectMaxThinkingTokensPreset,
+                        onInputChange = onMaxThinkingTokensInputChange,
+                    )
+                }
             }
+            TokenLimitSelector(
+                titleRes = R.string.vlm_settings_output_token_limit_title,
+                description =
+                    stringResource(
+                        id = R.string.vlm_settings_output_token_limit_description,
+                        VlmLocalTokenLimits.MIN_OUTPUT_TOKENS,
+                        VlmLocalTokenLimits.MAX_OUTPUT_TOKENS,
+                    ),
+                presets = VlmLocalTokenLimits.OUTPUT_PRESETS,
+                selectedValue = maxOutputTokens,
+                inputValue = maxOutputTokensInput,
+                error = maxOutputTokensError,
+                onSelectPreset = onSelectMaxOutputTokensPreset,
+                onInputChange = onMaxOutputTokensInputChange,
+            )
             ConfigurationTestActionButton(
                 testState = testState,
                 startLabelRes = R.string.vlm_test_action_test_local,
@@ -977,6 +1031,66 @@ internal fun LocalModelTestCard(
                 onCancelClick = onCancelTestClick,
             )
             ConfigurationTestResults(state = testState)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TokenLimitSelector(
+    @StringRes titleRes: Int,
+    description: String,
+    presets: List<Int>,
+    selectedValue: Int,
+    inputValue: String,
+    error: UiText?,
+    onSelectPreset: (Int) -> Unit,
+    onInputChange: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(id = titleRes),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            presets.forEach { preset ->
+                FilterChip(
+                    selected = error == null && selectedValue == preset,
+                    onClick = { onSelectPreset(preset) },
+                    label = { Text(text = preset.toString()) },
+                )
+            }
+        }
+        DefaultOutlinedTextField(
+            value = inputValue,
+            onValueChange = onInputChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(text = stringResource(id = R.string.vlm_settings_token_limit_input_label)) },
+            keyboardOptions =
+                KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+            singleLine = true,
+        )
+        error?.let { err ->
+            Text(
+                text = err.asString(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }

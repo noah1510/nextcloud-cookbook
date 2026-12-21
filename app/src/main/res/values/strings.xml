@@ -343,6 +343,12 @@
     <string name="vlm_settings_thinking_effort_low">Low</string>
     <string name="vlm_settings_thinking_effort_medium">Medium</string>
     <string name="vlm_settings_thinking_effort_high">High</string>
+    <string name="vlm_settings_output_token_limit_title">Output token limit (JSON)</string>
+    <string name="vlm_settings_output_token_limit_description">Maximum tokens generated for the extracted recipe JSON (%1$d–%2$d). Increase if long recipes get cut off.</string>
+    <string name="vlm_settings_thinking_token_limit_title">Thinking token limit</string>
+    <string name="vlm_settings_thinking_token_limit_description">Maximum reasoning tokens before JSON generation starts (%1$d–%2$d). Higher values allow deeper thinking and expand the context window automatically, using more RAM.</string>
+    <string name="vlm_settings_token_limit_input_label">Tokens</string>
+    <string name="vlm_settings_token_limit_range_error">Enter a number between %1$d and %2$d.</string>
     <string name="vlm_settings_model_combobox_label">Selected local model</string>
     <string name="vlm_settings_catalog_section">Preselected download catalog</string>
     <string name="vlm_settings_catalog_summary">%1$d of %2$d installed</string>

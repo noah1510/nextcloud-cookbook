@@ -20,6 +20,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabi
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationCheckCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationTestState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmLocalTokenLimits
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
@@ -59,6 +60,11 @@ data class VlmModelSettingsUiState(
     val models: List<VlmModelSpec> = VlmModelCatalog.allModels,
     val selectedModelId: String = VlmModelCatalog.DEFAULT_MODEL_ID,
     val localThinkingConfig: VlmThinkingConfig = VlmThinkingConfig(),
+    val localMaxOutputTokens: Int = VlmLocalTokenLimits.DEFAULT_OUTPUT_TOKENS,
+    val localMaxOutputTokensInput: String = VlmLocalTokenLimits.DEFAULT_OUTPUT_TOKENS.toString(),
+    val localMaxOutputTokensError: UiText? = null,
+    val localMaxThinkingTokensInput: String = VlmLocalTokenLimits.DEFAULT_THINKING_TOKENS.toString(),
+    val localMaxThinkingTokensError: UiText? = null,
     val modelStates: Map<String, VlmModelDownloadState> = emptyMap(),
     val deviceCapability: DeviceCapabilityInfo? = null,
     val useOpenAiCompatible: Boolean = false,
@@ -85,10 +91,18 @@ data class VlmModelSettingsUiState(
         get() = openAiModelCapabilities[openAiModelIdDraft.trim()] != false
 }
 
+private data class LocalModelSettingsSlice(
+    val models: List<VlmModelSpec>,
+    val selectedModelId: String,
+    val localThinkingConfig: VlmThinkingConfig,
+    val localMaxOutputTokens: Int,
+)
+
 private data class VlmModelSettingsSnapshot(
     val models: List<VlmModelSpec>,
     val selectedModelId: String,
     val localThinkingConfig: VlmThinkingConfig,
+    val localMaxOutputTokens: Int,
     val modelStates: Map<String, VlmModelDownloadState>,
     val useOpenAiCompatible: Boolean,
     val openAiConfig: OpenAiCompatibleConfig,
@@ -113,6 +127,7 @@ class VlmModelSettingsViewModel
 
         private var openAiTestJob: Job? = null
         private var localTestJob: Job? = null
+        private var hasLoadedLocalTokenLimits: Boolean = false
 
         init {
             modelRepository.refreshInstalledStates()
@@ -133,26 +148,67 @@ class VlmModelSettingsViewModel
                     modelRepository.allModelsFlow,
                     modelRepository.selectedModelIdFlow,
                     modelRepository.localThinkingConfigFlow,
-                    ::Triple,
-                ),
+                    modelRepository.localMaxOutputTokensFlow,
+                ) { models, selectedModelId, localThinkingConfig, localMaxOutputTokens ->
+                    LocalModelSettingsSlice(
+                        models = models,
+                        selectedModelId = selectedModelId,
+                        localThinkingConfig = localThinkingConfig,
+                        localMaxOutputTokens = localMaxOutputTokens,
+                    )
+                },
                 modelRepository.modelStates,
                 modelRepository.useOpenAiCompatibleFlow,
                 modelRepository.openAiConfigFlow,
-            ) { (models, selectedModelId, localThinkingConfig), modelStates, useOpenAiCompatible, openAiConfig ->
+            ) { localSlice, modelStates, useOpenAiCompatible, openAiConfig ->
                 VlmModelSettingsSnapshot(
-                    models = models,
-                    selectedModelId = selectedModelId,
-                    localThinkingConfig = localThinkingConfig,
+                    models = localSlice.models,
+                    selectedModelId = localSlice.selectedModelId,
+                    localThinkingConfig = localSlice.localThinkingConfig,
+                    localMaxOutputTokens = localSlice.localMaxOutputTokens,
                     modelStates = modelStates,
                     useOpenAiCompatible = useOpenAiCompatible,
                     openAiConfig = openAiConfig,
                 )
             }.onEach { snapshot ->
+                val initialSync = !hasLoadedLocalTokenLimits
+                hasLoadedLocalTokenLimits = true
                 _uiState.update { current ->
+                    val nextOutputInput =
+                        if (initialSync || current.localMaxOutputTokens != snapshot.localMaxOutputTokens) {
+                            snapshot.localMaxOutputTokens.toString()
+                        } else {
+                            current.localMaxOutputTokensInput
+                        }
+                    val nextThinkingInput =
+                        if (initialSync ||
+                            current.localThinkingConfig.maxThinkingTokens != snapshot.localThinkingConfig.maxThinkingTokens
+                        ) {
+                            snapshot.localThinkingConfig.maxThinkingTokens.toString()
+                        } else {
+                            current.localMaxThinkingTokensInput
+                        }
                     current.copy(
                         models = snapshot.models,
                         selectedModelId = snapshot.selectedModelId,
                         localThinkingConfig = snapshot.localThinkingConfig,
+                        localMaxOutputTokens = snapshot.localMaxOutputTokens,
+                        localMaxOutputTokensInput = nextOutputInput,
+                        localMaxOutputTokensError =
+                            if (initialSync || current.localMaxOutputTokens != snapshot.localMaxOutputTokens) {
+                                null
+                            } else {
+                                current.localMaxOutputTokensError
+                            },
+                        localMaxThinkingTokensInput = nextThinkingInput,
+                        localMaxThinkingTokensError =
+                            if (initialSync ||
+                                current.localThinkingConfig.maxThinkingTokens != snapshot.localThinkingConfig.maxThinkingTokens
+                            ) {
+                                null
+                            } else {
+                                current.localMaxThinkingTokensError
+                            },
                         modelStates = snapshot.modelStates,
                         deviceCapability = modelRepository.getDeviceCapabilityInfo(),
                         useOpenAiCompatible = snapshot.useOpenAiCompatible,
@@ -185,6 +241,92 @@ class VlmModelSettingsViewModel
         fun setLocalThinkingEffort(effort: VlmThinkingEffort) {
             viewModelScope.launch {
                 modelRepository.setLocalThinkingEffort(effort)
+            }
+        }
+
+        fun onLocalMaxOutputTokensInputChange(value: String) {
+            val digitsOnly = value.filter { it.isDigit() }.take(5)
+            val parsed = VlmLocalTokenLimits.parseOutputTokens(digitsOnly)
+            if (parsed != null) {
+                _uiState.update {
+                    it.copy(
+                        localMaxOutputTokens = parsed,
+                        localMaxOutputTokensInput = digitsOnly,
+                        localMaxOutputTokensError = null,
+                    )
+                }
+                viewModelScope.launch {
+                    modelRepository.setLocalMaxOutputTokens(parsed)
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        localMaxOutputTokensInput = digitsOnly,
+                        localMaxOutputTokensError =
+                            UiText.StringResource(
+                                R.string.vlm_settings_token_limit_range_error,
+                                VlmLocalTokenLimits.MIN_OUTPUT_TOKENS,
+                                VlmLocalTokenLimits.MAX_OUTPUT_TOKENS,
+                            ),
+                    )
+                }
+            }
+        }
+
+        fun selectLocalMaxOutputTokensPreset(tokens: Int) {
+            val clamped = VlmLocalTokenLimits.clampOutputTokens(tokens)
+            _uiState.update {
+                it.copy(
+                    localMaxOutputTokens = clamped,
+                    localMaxOutputTokensInput = clamped.toString(),
+                    localMaxOutputTokensError = null,
+                )
+            }
+            viewModelScope.launch {
+                modelRepository.setLocalMaxOutputTokens(clamped)
+            }
+        }
+
+        fun onLocalMaxThinkingTokensInputChange(value: String) {
+            val digitsOnly = value.filter { it.isDigit() }.take(5)
+            val parsed = VlmLocalTokenLimits.parseThinkingTokens(digitsOnly)
+            if (parsed != null) {
+                _uiState.update {
+                    it.copy(
+                        localThinkingConfig = it.localThinkingConfig.copy(maxThinkingTokens = parsed),
+                        localMaxThinkingTokensInput = digitsOnly,
+                        localMaxThinkingTokensError = null,
+                    )
+                }
+                viewModelScope.launch {
+                    modelRepository.setLocalMaxThinkingTokens(parsed)
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        localMaxThinkingTokensInput = digitsOnly,
+                        localMaxThinkingTokensError =
+                            UiText.StringResource(
+                                R.string.vlm_settings_token_limit_range_error,
+                                VlmLocalTokenLimits.MIN_THINKING_TOKENS,
+                                VlmLocalTokenLimits.MAX_THINKING_TOKENS,
+                            ),
+                    )
+                }
+            }
+        }
+
+        fun selectLocalMaxThinkingTokensPreset(tokens: Int) {
+            val clamped = VlmLocalTokenLimits.clampThinkingTokens(tokens)
+            _uiState.update {
+                it.copy(
+                    localThinkingConfig = it.localThinkingConfig.copy(maxThinkingTokens = clamped),
+                    localMaxThinkingTokensInput = clamped.toString(),
+                    localMaxThinkingTokensError = null,
+                )
+            }
+            viewModelScope.launch {
+                modelRepository.setLocalMaxThinkingTokens(clamped)
             }
         }
 

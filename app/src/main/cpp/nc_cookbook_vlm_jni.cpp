@@ -330,14 +330,19 @@ std::string format_prompt_for_model(
             if (written > 0) {
                 formatted.resize(static_cast<size_t>(written));
                 if (!assistant_prefix.empty()) {
-                    const bool already_ends_with_prefix =
-                        formatted.size() >= assistant_prefix.size() &&
-                        formatted.compare(
-                            formatted.size() - assistant_prefix.size(),
-                            assistant_prefix.size(),
-                            assistant_prefix
-                        ) == 0;
-                    if (!already_ends_with_prefix) {
+                    const auto ends_with = [](const std::string & s, const std::string & suffix) {
+                        return s.size() >= suffix.size() &&
+                               s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+                    };
+                    if (!ends_with(formatted, assistant_prefix)) {
+                        const std::string think_tag = "<think>";
+                        if (assistant_prefix.compare(0, think_tag.size(), think_tag) == 0) {
+                            if (ends_with(formatted, "<think>\n")) {
+                                formatted.erase(formatted.size() - 8);
+                            } else if (ends_with(formatted, "<think>")) {
+                                formatted.erase(formatted.size() - 7);
+                            }
+                        }
                         formatted += assistant_prefix;
                     }
                 }
@@ -499,17 +504,29 @@ struct ExtractionAttemptResult {
 llama_sampler * build_sampler_chain(
     const llama_vocab * vocab,
     const ExtractionConfig & cfg,
-    bool include_grammar
+    bool include_grammar,
+    std::string & error_out
 ) {
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * chain = llama_sampler_chain_init(sparams);
+    if (chain == nullptr) {
+        error_out = "Failed to initialize llama.cpp sampler chain.";
+        return nullptr;
+    }
 
     if (include_grammar && !cfg.gbnf_grammar.empty()) {
         llama_sampler * grammar_sampler = llama_sampler_init_grammar(vocab, cfg.gbnf_grammar.c_str(), "root");
         if (grammar_sampler != nullptr) {
             llama_sampler_chain_add(chain, grammar_sampler);
         } else {
-            __android_log_print(ANDROID_LOG_WARN, kLogTag, "Failed to initialize GBNF grammar; continuing unconstrained.");
+            __android_log_print(
+                ANDROID_LOG_ERROR,
+                kLogTag,
+                "Failed to initialize GBNF grammar for structured JSON output."
+            );
+            llama_sampler_free(chain);
+            error_out = append_native_log_detail("Failed to initialize GBNF grammar for structured JSON output.");
+            return nullptr;
         }
     }
 
@@ -914,9 +931,15 @@ ExtractionAttemptResult run_extraction_attempt(
 
         if (!cfg.thinking_stop_marker.empty() && cfg.max_thinking_tokens > 0) {
             const std::vector<llama_token> stop_tokens = tokenize_marker(vocab, cfg.thinking_stop_marker);
-            sampler = build_sampler_chain(vocab, cfg, /*include_grammar=*/false);
+            std::string thinking_sampler_error;
+            sampler = build_sampler_chain(vocab, cfg, /*include_grammar=*/false, thinking_sampler_error);
+            if (sampler == nullptr) {
+                cleanup();
+                result.error_message = thinking_sampler_error;
+                return result;
+            }
 
-            const int32_t json_reserve = std::min<int32_t>(std::max<int32_t>(cfg.max_tokens, 256), 1024);
+            const int32_t json_reserve = std::max<int32_t>(cfg.max_tokens, 256);
             const int32_t available_for_thinking =
                 static_cast<int32_t>(safe_ctx) -
                 static_cast<int32_t>(n_past) -
@@ -1020,8 +1043,22 @@ ExtractionAttemptResult run_extraction_attempt(
             }
         }
 
+        if (static_cast<uint32_t>(n_past) >= safe_ctx - 1) {
+            cleanup();
+            result.error_message =
+                "Context window (" + std::to_string(safe_ctx) +
+                " tokens) was exhausted before recipe JSON could be generated.";
+            return result;
+        }
+
         // 6. Build GBNF-constrained sampler chain and generate recipe JSON
-        sampler = build_sampler_chain(vocab, cfg, /*include_grammar=*/true);
+        std::string json_sampler_error;
+        sampler = build_sampler_chain(vocab, cfg, /*include_grammar=*/true, json_sampler_error);
+        if (sampler == nullptr) {
+            cleanup();
+            result.error_message = json_sampler_error;
+            return result;
+        }
 
         std::string generated_utf8;
         std::string pending_utf8;

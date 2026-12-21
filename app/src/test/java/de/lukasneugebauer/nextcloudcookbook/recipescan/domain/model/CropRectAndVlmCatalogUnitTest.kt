@@ -1,8 +1,10 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model
 
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.LlamaVlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonGrammar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -143,6 +145,59 @@ class CropRectAndVlmCatalogUnitTest {
             RecipeJsonGrammar.FIELD_ORDER.indexOf("keywords") <
                 RecipeJsonGrammar.FIELD_ORDER.indexOf("category"),
         )
+
+        // Every non-empty line must be a valid single-line GBNF rule (llama.cpp's GBNF parser
+        // terminates top-level rules at newlines outside parentheses and rejects stray lines).
+        val ruleDefRegex = Regex("^([a-zA-Z0-9-]+)\\s*::=\\s*(.+)$")
+        val definedRules = linkedMapOf<String, String>()
+        grammar
+            .lineSequence()
+            .filter { it.isNotBlank() }
+            .forEach { line ->
+                val match = ruleDefRegex.matchEntire(line)
+                assertTrue("Invalid top-level GBNF rule line: $line", match != null)
+                definedRules[match!!.groupValues[1]] = match.groupValues[2]
+            }
+
+        assertTrue("root" in definedRules)
+        assertTrue("ws" in definedRules)
+        assertTrue(definedRules.getValue("root").endsWith("\"}\""))
+        assertFalse(
+            "ws rule must be bounded to avoid infinite whitespace loops",
+            definedRules.getValue("ws").contains("*") || definedRules.getValue("ws").contains("+"),
+        )
+
+        // All non-terminal rule references outside quoted literals and char classes must be defined.
+        val tokenOutsideLiterals = Regex("\"([^\"\\\\]|\\\\.)*\"|\\[([^\\]\\\\]|\\\\.)*]")
+        val identifierRegex = Regex("\\b[a-zA-Z][a-zA-Z0-9-]*\\b")
+        definedRules.forEach { (ruleName, body) ->
+            val stripped = tokenOutsideLiterals.replace(body, " ")
+            identifierRegex.findAll(stripped).forEach { ref ->
+                assertTrue(
+                    "Rule '$ruleName' references undefined rule '${ref.value}'",
+                    ref.value in definedRules,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `local token limits clamp, parse, and scale llama context window safely`() {
+        assertEquals(VlmLocalTokenLimits.MIN_OUTPUT_TOKENS, VlmLocalTokenLimits.clampOutputTokens(10))
+        assertEquals(VlmLocalTokenLimits.MAX_OUTPUT_TOKENS, VlmLocalTokenLimits.clampOutputTokens(99_999))
+        assertEquals(2048, VlmLocalTokenLimits.parseOutputTokens("2048"))
+        assertNull(VlmLocalTokenLimits.parseOutputTokens("100"))
+        assertNull(VlmLocalTokenLimits.parseOutputTokens("abc"))
+
+        assertEquals(VlmLocalTokenLimits.MIN_THINKING_TOKENS, VlmLocalTokenLimits.clampThinkingTokens(0))
+        assertEquals(VlmLocalTokenLimits.MAX_THINKING_TOKENS, VlmLocalTokenLimits.clampThinkingTokens(20_000))
+        assertEquals(4096, VlmLocalTokenLimits.parseThinkingTokens("4096"))
+        assertNull(VlmLocalTokenLimits.parseThinkingTokens("64"))
+
+        assertEquals(4096, LlamaVlmRecipeExtractor.computeContextTokens(maxOutputTokens = 1024, maxThinkingTokens = 0))
+        assertEquals(4096, LlamaVlmRecipeExtractor.computeContextTokens(maxOutputTokens = 1024, maxThinkingTokens = 1024))
+        assertEquals(6144, LlamaVlmRecipeExtractor.computeContextTokens(maxOutputTokens = 2048, maxThinkingTokens = 2048))
+        assertEquals(16384, LlamaVlmRecipeExtractor.computeContextTokens(maxOutputTokens = 8192, maxThinkingTokens = 8192))
     }
 
     @Test

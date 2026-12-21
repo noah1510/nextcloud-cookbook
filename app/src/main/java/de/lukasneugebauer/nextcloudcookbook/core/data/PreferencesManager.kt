@@ -16,6 +16,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.lukasneugebauer.nextcloudcookbook.core.domain.model.NcAccount
 import de.lukasneugebauer.nextcloudcookbook.core.domain.model.RecipeOfTheDay
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
+import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_LOCAL_VLM_MAX_OUTPUT_TOKENS
+import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_LOCAL_VLM_MAX_THINKING_TOKENS
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_RECIPE_OF_THE_DAY_ID
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_VLM_MODEL_ID
@@ -97,6 +99,8 @@ class PreferencesManager
             val SELECTED_VLM_MODEL_ID = stringPreferencesKey("selected_vlm_model_id")
             val LOCAL_VLM_THINKING_ENABLED = booleanPreferencesKey("local_vlm_thinking_enabled")
             val LOCAL_VLM_THINKING_EFFORT = stringPreferencesKey("local_vlm_thinking_effort")
+            val LOCAL_VLM_MAX_OUTPUT_TOKENS = intPreferencesKey("local_vlm_max_output_tokens")
+            val LOCAL_VLM_MAX_THINKING_TOKENS = intPreferencesKey("local_vlm_max_thinking_tokens")
             val CUSTOM_VLM_MODELS_JSON = stringPreferencesKey("custom_vlm_models_json")
             val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
             val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
@@ -135,6 +139,12 @@ class PreferencesManager
                         preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] ?: DEFAULT_VLM_MODEL_ID
                     val localVlmThinkingEnabled = preferences[PreferencesKeys.LOCAL_VLM_THINKING_ENABLED] ?: false
                     val localVlmThinkingEffort = preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] ?: "medium"
+                    val localVlmMaxOutputTokens =
+                        preferences[PreferencesKeys.LOCAL_VLM_MAX_OUTPUT_TOKENS]
+                            ?: DEFAULT_LOCAL_VLM_MAX_OUTPUT_TOKENS
+                    val localVlmMaxThinkingTokens =
+                        preferences[PreferencesKeys.LOCAL_VLM_MAX_THINKING_TOKENS]
+                            ?: DEFAULT_LOCAL_VLM_MAX_THINKING_TOKENS
                     val customVlmModelsJson = preferences[PreferencesKeys.CUSTOM_VLM_MODELS_JSON] ?: ""
                     val openAiBaseUrl = preferences[PreferencesKeys.OPENAI_BASE_URL] ?: ""
                     val openAiApiKey = preferences[PreferencesKeys.OPENAI_API_KEY] ?: ""
@@ -168,6 +178,8 @@ class PreferencesManager
                         selectedVlmModelId = selectedVlmModelId,
                         localVlmThinkingEnabled = localVlmThinkingEnabled,
                         localVlmThinkingEffort = localVlmThinkingEffort,
+                        localVlmMaxOutputTokens = localVlmMaxOutputTokens,
+                        localVlmMaxThinkingTokens = localVlmMaxThinkingTokens,
                         customVlmModelsJson = customVlmModelsJson,
                         openAiBaseUrl = openAiBaseUrl,
                         openAiApiKey = openAiApiKey,
@@ -228,6 +240,16 @@ class PreferencesManager
         suspend fun updateLocalVlmThinkingEffort(effort: String) =
             context.dataStore54.edit { preferences ->
                 preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] = effort
+            }
+
+        suspend fun updateLocalVlmMaxOutputTokens(maxTokens: Int) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_MAX_OUTPUT_TOKENS] = maxTokens
+            }
+
+        suspend fun updateLocalVlmMaxThinkingTokens(maxTokens: Int) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_MAX_THINKING_TOKENS] = maxTokens
             }
 
         suspend fun updateCustomVlmModelsJson(json: String) =

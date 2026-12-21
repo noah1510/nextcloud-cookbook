@@ -12,6 +12,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabi
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.ScannedRecipeDraft
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmLocalTokenLimits
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSelection
@@ -88,6 +89,9 @@ class ScanRecipeViewModelUnitTest {
         whenever(modelRepository.allModelsFlow).thenReturn(MutableStateFlow(VlmModelCatalog.allModels))
         whenever(modelRepository.selectedModelIdFlow).thenReturn(MutableStateFlow(VlmModelCatalog.DEFAULT_MODEL_ID))
         whenever(modelRepository.localThinkingConfigFlow).thenReturn(MutableStateFlow(VlmThinkingConfig()))
+        whenever(modelRepository.localMaxOutputTokensFlow).thenReturn(
+            MutableStateFlow(VlmLocalTokenLimits.DEFAULT_OUTPUT_TOKENS),
+        )
         whenever(modelRepository.modelStates).thenReturn(
             MutableStateFlow<Map<String, VlmModelDownloadState>>(
                 mapOf(
@@ -199,5 +203,36 @@ class ScanRecipeViewModelUnitTest {
 
             assertTrue(extractionManager.state.value is RecipeExtractionState.Running)
             verify(serviceController, never()).stopForegroundService()
+        }
+
+    @Test
+    fun `active local selection propagates configured output and thinking token limits`() =
+        runTest {
+            whenever(modelRepository.localThinkingConfigFlow).thenReturn(
+                MutableStateFlow(VlmThinkingConfig(enabled = true, maxThinkingTokens = 4096)),
+            )
+            whenever(modelRepository.localMaxOutputTokensFlow).thenReturn(MutableStateFlow(2048))
+
+            val extractionManager =
+                RecipeExtractionManager(
+                    recipeExtractor = StubRecipeExtractor { Result.success(ScannedRecipeDraft(name = "Soup")) },
+                    draftStore = ScannedRecipeDraftStore(),
+                    serviceController = serviceController,
+                    applicationScope = backgroundScope,
+                )
+
+            val viewModel =
+                ScanRecipeViewModel(
+                    modelRepository = modelRepository,
+                    imagePreprocessor = imagePreprocessor,
+                    extractionManager = extractionManager,
+                    categoryRepository = categoryRepository,
+                )
+            runCurrent()
+
+            val selection = viewModel.uiState.value.activeSelection as VlmModelSelection.Local
+            assertEquals(2048, selection.maxOutputTokens)
+            assertTrue(selection.thinkingConfig.enabled)
+            assertEquals(4096, selection.thinkingConfig.maxThinkingTokens)
         }
 }

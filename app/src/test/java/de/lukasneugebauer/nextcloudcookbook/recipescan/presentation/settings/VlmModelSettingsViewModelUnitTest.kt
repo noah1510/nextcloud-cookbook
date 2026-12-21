@@ -15,6 +15,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompat
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckId
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResult
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmLocalTokenLimits
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
@@ -45,6 +46,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -78,6 +80,9 @@ class VlmModelSettingsViewModelUnitTest {
         whenever(modelRepository.allModelsFlow).thenReturn(MutableStateFlow(VlmModelCatalog.allModels))
         whenever(modelRepository.selectedModelIdFlow).thenReturn(MutableStateFlow(VlmModelCatalog.DEFAULT_MODEL_ID))
         whenever(modelRepository.localThinkingConfigFlow).thenReturn(MutableStateFlow(VlmThinkingConfig()))
+        whenever(modelRepository.localMaxOutputTokensFlow).thenReturn(
+            MutableStateFlow(VlmLocalTokenLimits.DEFAULT_OUTPUT_TOKENS),
+        )
         whenever(modelRepository.modelStates).thenReturn(
             MutableStateFlow<Map<String, VlmModelDownloadState>>(emptyMap()),
         )
@@ -280,6 +285,52 @@ class VlmModelSettingsViewModelUnitTest {
                 thinkingEnabled = true,
                 thinkingEffort = VlmThinkingEffort.HIGH,
             )
+        }
+
+    @Test
+    fun `validates and persists local output and thinking token limits`() =
+        runTest {
+            val viewModel = createViewModel()
+            runCurrent()
+
+            viewModel.selectLocalMaxOutputTokensPreset(2048)
+            advanceUntilIdle()
+            verify(modelRepository).setLocalMaxOutputTokens(2048)
+            assertEquals("2048", viewModel.uiState.value.localMaxOutputTokensInput)
+            assertEquals(null, viewModel.uiState.value.localMaxOutputTokensError)
+
+            viewModel.onLocalMaxOutputTokensInputChange("50")
+            advanceUntilIdle()
+            assertEquals("50", viewModel.uiState.value.localMaxOutputTokensInput)
+            assertEquals(
+                R.string.vlm_settings_token_limit_range_error,
+                (viewModel.uiState.value.localMaxOutputTokensError as UiText.StringResource).resId,
+            )
+            verify(modelRepository, never()).setLocalMaxOutputTokens(50)
+
+            viewModel.onLocalMaxOutputTokensInputChange("3072")
+            advanceUntilIdle()
+            verify(modelRepository).setLocalMaxOutputTokens(3072)
+            assertEquals(null, viewModel.uiState.value.localMaxOutputTokensError)
+
+            viewModel.selectLocalMaxThinkingTokensPreset(4096)
+            advanceUntilIdle()
+            verify(modelRepository).setLocalMaxThinkingTokens(4096)
+            assertEquals("4096", viewModel.uiState.value.localMaxThinkingTokensInput)
+            assertEquals(null, viewModel.uiState.value.localMaxThinkingTokensError)
+
+            viewModel.onLocalMaxThinkingTokensInputChange("10")
+            advanceUntilIdle()
+            assertEquals(
+                R.string.vlm_settings_token_limit_range_error,
+                (viewModel.uiState.value.localMaxThinkingTokensError as UiText.StringResource).resId,
+            )
+            verify(modelRepository, never()).setLocalMaxThinkingTokens(10)
+
+            viewModel.onLocalMaxThinkingTokensInputChange("2500")
+            advanceUntilIdle()
+            verify(modelRepository).setLocalMaxThinkingTokens(2500)
+            assertEquals(null, viewModel.uiState.value.localMaxThinkingTokensError)
         }
 
     @Test

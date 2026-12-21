@@ -8,6 +8,7 @@ sealed interface VlmModelSelection {
     data class Local(
         val spec: VlmModelSpec,
         val thinkingConfig: VlmThinkingConfig = VlmThinkingConfig(),
+        val maxOutputTokens: Int = VlmLocalTokenLimits.DEFAULT_OUTPUT_TOKENS,
     ) : VlmModelSelection {
         override val displayName: String
             get() = spec.displayName

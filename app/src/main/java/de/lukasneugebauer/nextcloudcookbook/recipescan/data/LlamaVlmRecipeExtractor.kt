@@ -5,6 +5,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.ScannedRecipeDraft
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmLocalTokenLimits
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonGrammar
@@ -42,6 +43,7 @@ class LlamaVlmRecipeExtractor
             rotationDegrees: Int,
             modelSpec: VlmModelSpec,
             thinkingConfig: VlmThinkingConfig = VlmThinkingConfig(),
+            maxOutputTokens: Int = VlmLocalTokenLimits.DEFAULT_OUTPUT_TOKENS,
             existingCategories: List<String> = emptyList(),
             onProgress: (VlmInferenceProgress) -> Unit,
         ): Result<ScannedRecipeDraft> =
@@ -78,6 +80,18 @@ class LlamaVlmRecipeExtractor
                     val nThreads = selectOptimalThreadCount()
                     val sampling = modelSpec.samplingConfig
                     val useThinking = modelSpec.supportsThinking && thinkingConfig.enabled
+                    val effectiveMaxTokens = VlmLocalTokenLimits.clampOutputTokens(maxOutputTokens)
+                    val effectiveMaxThinkingTokens =
+                        if (useThinking) {
+                            VlmLocalTokenLimits.clampThinkingTokens(thinkingConfig.maxThinkingTokens)
+                        } else {
+                            0
+                        }
+                    val nCtx =
+                        computeContextTokens(
+                            maxOutputTokens = effectiveMaxTokens,
+                            maxThinkingTokens = effectiveMaxThinkingTokens,
+                        )
                     val assistantPrefix =
                         if (useThinking) {
                             modelSpec.enableThinkingPrefix
@@ -97,15 +111,15 @@ class LlamaVlmRecipeExtractor
                             assistantPrefix = assistantPrefix,
                             gbnfGrammar = RecipeJsonGrammar.GBNF,
                             nThreads = nThreads,
-                            nCtx = DEFAULT_CONTEXT_TOKENS,
+                            nCtx = nCtx,
                             temperature = sampling.temperature,
                             topK = sampling.topK,
                             topP = sampling.topP,
                             minP = sampling.minP,
                             repeatPenalty = sampling.repeatPenalty,
-                            maxTokens = sampling.maxTokens,
+                            maxTokens = effectiveMaxTokens,
                             thinkingStopMarker = if (useThinking) modelSpec.thinkingStopMarker else "",
-                            maxThinkingTokens = if (useThinking) modelSpec.maxThinkingTokens else 0,
+                            maxThinkingTokens = effectiveMaxThinkingTokens,
                             callback =
                                 object : LlamaMtmdBridge.ProgressCallback {
                                     override fun onStage(
@@ -168,8 +182,20 @@ class LlamaVlmRecipeExtractor
         }
 
         companion object {
-            private const val DEFAULT_CONTEXT_TOKENS = 4096
+            private const val MIN_CONTEXT_TOKENS = 4096
+            private const val MAX_CONTEXT_TOKENS = 16384
+            private const val PROMPT_AND_IMAGE_CONTEXT_HEADROOM = 2048
+            private const val CONTEXT_ALIGNMENT = 512
             private const val PREVIEW_SNIPPET_LENGTH = 240
+
+            internal fun computeContextTokens(
+                maxOutputTokens: Int,
+                maxThinkingTokens: Int,
+            ): Int {
+                val required = PROMPT_AND_IMAGE_CONTEXT_HEADROOM + maxOutputTokens + maxThinkingTokens
+                val aligned = ((required + CONTEXT_ALIGNMENT - 1) / CONTEXT_ALIGNMENT) * CONTEXT_ALIGNMENT
+                return aligned.coerceIn(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+            }
 
             internal fun selectOptimalThreadCount(availableProcessors: Int = Runtime.getRuntime().availableProcessors()): Int =
                 (availableProcessors / 2).coerceIn(2, 4)

@@ -79,6 +79,13 @@ data class ScanRecipeUiState(
     val savedOpenAiModelId: String = "",
 )
 
+private data class LocalModelPreferences(
+    val models: List<VlmModelSpec>,
+    val selectedId: String,
+    val localThinkingConfig: VlmThinkingConfig,
+    val localMaxOutputTokens: Int,
+)
+
 private data class ScanModelSnapshot(
     val models: List<VlmModelSpec>,
     val activeSelection: VlmModelSelection,
@@ -125,23 +132,31 @@ class ScanRecipeViewModel
                     modelRepository.allModelsFlow,
                     modelRepository.selectedModelIdFlow,
                     modelRepository.localThinkingConfigFlow,
-                    ::Triple,
-                ),
-                modelRepository.modelStates,
-                modelRepository.useOpenAiCompatibleFlow,
-                modelRepository.openAiConfigFlow,
-            ) { (models, selectedId, localThinkingConfig), states, useOpenAi, openAiConfig ->
-                val (activeSelection, isReady) =
-                    resolveActiveSelection(
+                    modelRepository.localMaxOutputTokensFlow,
+                ) { models, selectedId, localThinkingConfig, localMaxOutputTokens ->
+                    LocalModelPreferences(
                         models = models,
                         selectedId = selectedId,
                         localThinkingConfig = localThinkingConfig,
+                        localMaxOutputTokens = localMaxOutputTokens,
+                    )
+                },
+                modelRepository.modelStates,
+                modelRepository.useOpenAiCompatibleFlow,
+                modelRepository.openAiConfigFlow,
+            ) { localPrefs, states, useOpenAi, openAiConfig ->
+                val (activeSelection, isReady) =
+                    resolveActiveSelection(
+                        models = localPrefs.models,
+                        selectedId = localPrefs.selectedId,
+                        localThinkingConfig = localPrefs.localThinkingConfig,
+                        localMaxOutputTokens = localPrefs.localMaxOutputTokens,
                         states = states,
                         useOpenAiCompatible = useOpenAi,
                         openAiConfig = openAiConfig,
                     )
                 ScanModelSnapshot(
-                    models = models,
+                    models = localPrefs.models,
                     activeSelection = activeSelection,
                     isReady = isReady,
                     modelStates = states,
@@ -478,6 +493,7 @@ class ScanRecipeViewModel
             models: List<VlmModelSpec>,
             selectedId: String,
             localThinkingConfig: VlmThinkingConfig,
+            localMaxOutputTokens: Int,
             states: Map<String, VlmModelDownloadState>,
             useOpenAiCompatible: Boolean,
             openAiConfig: OpenAiCompatibleConfig,
@@ -487,14 +503,14 @@ class ScanRecipeViewModel
             }
             val selected = models.firstOrNull { it.id == selectedId } ?: VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0
             if (states[selected.id] is VlmModelDownloadState.Installed) {
-                return VlmModelSelection.Local(selected, localThinkingConfig) to true
+                return VlmModelSelection.Local(selected, localThinkingConfig, localMaxOutputTokens) to true
             }
             val firstInstalled =
                 models.firstOrNull { states[it.id] is VlmModelDownloadState.Installed }
             return if (firstInstalled != null) {
-                VlmModelSelection.Local(firstInstalled, localThinkingConfig) to true
+                VlmModelSelection.Local(firstInstalled, localThinkingConfig, localMaxOutputTokens) to true
             } else {
-                VlmModelSelection.Local(selected, localThinkingConfig) to false
+                VlmModelSelection.Local(selected, localThinkingConfig, localMaxOutputTokens) to false
             }
         }
 

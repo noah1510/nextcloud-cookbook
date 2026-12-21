@@ -229,8 +229,30 @@ class ScannedRecipeParserUnitTest {
 
     @Test
     fun `fails cleanly on empty recipe or invalid JSON`() {
-        assertTrue(parser.parse("No JSON at all").isFailure)
-        assertTrue(parser.parse("{invalid json").isFailure)
+        val noJson = parser.parse("No JSON at all")
+        assertTrue(noJson.isFailure)
+        assertEquals(
+            "Model output did not contain a JSON object.",
+            noJson.exceptionOrNull()?.message,
+        )
+
+        val truncatedJson = parser.parse("""{"name":"Pfannkuchen","ingredients":["250 g Mehl""")
+        assertTrue(truncatedJson.isFailure)
+        val truncatedMsg = truncatedJson.exceptionOrNull()?.message.orEmpty()
+        assertTrue(
+            "Expected truncated error message, got: $truncatedMsg",
+            truncatedMsg.contains("cut off", ignoreCase = true) &&
+                truncatedMsg.contains("token limit", ignoreCase = true),
+        )
+        assertEquals(
+            ScannedRecipeParser.JsonExtractionResult.Truncated,
+            parser.extractJsonObjectWithStatus("""{"name":"Pfannkuchen","ingredients":["250 g Mehl"""),
+        )
+        assertEquals(
+            ScannedRecipeParser.JsonExtractionResult.NotFound,
+            parser.extractJsonObjectWithStatus("No JSON at all"),
+        )
+
         assertTrue(
             parser
                 .parse(

@@ -127,40 +127,40 @@ object RecipeJsonGrammar {
 
     val USER_PROMPT: String = buildUserPrompt()
 
+    private val ROOT_RULE: String =
+        listOf(
+            """ws "{" ws""",
+            """"\"name\"" ws ":" ws string ws "," ws""",
+            """"\"servings\"" ws ":" ws nullable-int ws "," ws""",
+            """"\"ingredients\"" ws ":" ws string-array ws "," ws""",
+            """"\"instructions\"" ws ":" ws string-array ws "," ws""",
+            """"\"description\"" ws ":" ws string ws "," ws""",
+            """"\"prepTimeMinutes\"" ws ":" ws nullable-int ws "," ws""",
+            """"\"cookTimeMinutes\"" ws ":" ws nullable-int ws "," ws""",
+            """"\"totalTimeMinutes\"" ws ":" ws nullable-int ws "," ws""",
+            """"\"tools\"" ws ":" ws string-array ws "," ws""",
+            """"\"keywords\"" ws ":" ws string-array ws "," ws""",
+            """"\"category\"" ws ":" ws string ws""",
+            """ "}" """.trim(),
+        ).joinToString(separator = " ", prefix = "root ::= ")
+
     /**
      * llama.cpp GBNF grammar constraining generation to the exact recipe extraction JSON schema.
-     * Verbatim recipe content (name, servings, ingredients, instructions) is generated first so
-     * compact 2B Vision-Language Models with thinking disabled can ground derived metadata
-     * (description, times, tools, keywords, category) in the already-transcribed text, with
-     * keywords directly preceding category to reinforce dish classification.
+     * Each rule stays on a single line because llama.cpp's GBNF parser terminates top-level rules
+     * at newlines outside parentheses. Whitespace is bounded to prevent small models from looping
+     * on newlines/spaces. Verbatim recipe content (name, servings, ingredients, instructions) is
+     * generated first so compact VLMs can ground derived metadata (description, times, tools,
+     * keywords, category) in the already-transcribed text, with keywords directly preceding
+     * category to reinforce dish classification.
      */
     val GBNF: String =
-        """
-        root ::= ws "{" ws
-            "\"name\"" ws ":" ws string ws "," ws
-            "\"servings\"" ws ":" ws nullable-int ws "," ws
-            "\"ingredients\"" ws ":" ws string-array ws "," ws
-            "\"instructions\"" ws ":" ws string-array ws "," ws
-            "\"description\"" ws ":" ws string ws "," ws
-            "\"prepTimeMinutes\"" ws ":" ws nullable-int ws "," ws
-            "\"cookTimeMinutes\"" ws ":" ws nullable-int ws "," ws
-            "\"totalTimeMinutes\"" ws ":" ws nullable-int ws "," ws
-            "\"tools\"" ws ":" ws string-array ws "," ws
-            "\"keywords\"" ws ":" ws string-array ws "," ws
-            "\"category\"" ws ":" ws string ws
-            "}" ws
-
-        nullable-int ::= "null" | [0-9] [0-9]? [0-9]? [0-9]?
-
-        string-array ::= "[" ws (string (ws "," ws string)*)? ws "]"
-
-        string ::= "\"" (
-            [^"\\\x7F\x00-\x1F] |
-            "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])
-        )* "\""
-
-        ws ::= [ \t\n\r]*
-        """.trimIndent()
+        listOf(
+            ROOT_RULE,
+            """nullable-int ::= "null" | [0-9] [0-9]? [0-9]? [0-9]?""",
+            """string-array ::= "[" ws (string (ws "," ws string)*)? ws "]" """,
+            """string ::= "\"" ([^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\"" """,
+            """ws ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]? [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?""",
+        ).joinToString(separator = "\n") { it.trimEnd() }
 
     private val WHITESPACE_REGEX = Regex("\\s+")
 }

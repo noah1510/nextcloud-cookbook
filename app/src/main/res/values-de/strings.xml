@@ -267,6 +267,12 @@
     <string name="vlm_settings_thinking_effort_low">Niedrig</string>
     <string name="vlm_settings_thinking_effort_medium">Mittel</string>
     <string name="vlm_settings_thinking_effort_high">Hoch</string>
+    <string name="vlm_settings_output_token_limit_title">Ausgabe-Token-Limit (JSON)</string>
+    <string name="vlm_settings_output_token_limit_description">Maximale Token-Anzahl für das extrahierte Rezept-JSON (%1$d–%2$d). Erhöhen, falls lange Rezepte abgeschnitten werden.</string>
+    <string name="vlm_settings_thinking_token_limit_title">Thinking-Token-Limit</string>
+    <string name="vlm_settings_thinking_token_limit_description">Maximale Reasoning-Token vor der JSON-Generierung (%1$d–%2$d). Höhere Werte erlauben längeres Nachdenken und vergrößern das Kontextfenster automatisch (mehr RAM-Bedarf).</string>
+    <string name="vlm_settings_token_limit_input_label">Token</string>
+    <string name="vlm_settings_token_limit_range_error">Bitte eine Zahl zwischen %1$d und %2$d eingeben.</string>
     <string name="vlm_settings_model_combobox_label">Ausgewähltes lokales Modell</string>
     <string name="vlm_settings_catalog_section">Vorausgewählter Download-Katalog</string>
     <string name="vlm_settings_catalog_summary">%1$d von %2$d installiert</string>

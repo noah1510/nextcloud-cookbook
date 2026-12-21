@@ -37,14 +37,20 @@ object RecipeJsonGrammar {
             "servings" to
                 "Integer number of servings, portions, or pieces explicitly stated in the image (e.g. 4); null if not stated.",
             "ingredients" to
-                "List of individual ingredients with quantity and unit in the recipe's language, strictly ONE " +
-                "single ingredient per entry. If a line in the image lists multiple ingredients separated by " +
-                "commas or semicolons, split each ingredient into its own entry. If ingredients are grouped " +
-                "under a sub-heading (e.g. a label with a colon), put the sub-heading as its own entry " +
-                "prefixed with \"## \" (without the colon), followed by each ingredient as a separate entry.",
+                "List of individual ingredients in the recipe's language, strictly ONE single ingredient per entry. " +
+                "Write each entry as \"<quantity> <unit> <name>\", e.g. \"300 g Mehl\" or \"1 Pck. Backpulver\": " +
+                "put the quantity before the name, never in parentheses after it. Always use one entry per " +
+                "ingredient, even when the source groups several on one line, in two columns (quantity beside " +
+                "name), or with \"&\", \"und\" or \"/\"; pair each quantity with its matching name. Commas and " +
+                "semicolons are only examples of separators, not the only ones. Never merge two ingredients or " +
+                "two quantities into one entry. If ingredients are grouped under a sub-heading (e.g. a label " +
+                "with a colon), put the sub-heading as its own entry prefixed with \"## \" (without the colon), " +
+                "followed by each ingredient as a separate entry.",
             "instructions" to
-                "Preparation and cooking steps in order, one clear step per entry, transcribed faithfully " +
-                "in the recipe's language.",
+                "Preparation and cooking steps in order, transcribed faithfully in the recipe's language. " +
+                "Split a printed text block at sentence boundaries into one entry per complete action; never " +
+                "merge several sentences into one entry and never include printed step labels such as " +
+                "\"Schritt 1:\". Do not split a single sentence into fragments.",
             "description" to
                 "Optional 1-2 sentence intro or summary printed separately about the dish, in the recipe's " +
                 "language; \"\" if none is printed. Never copy or repeat preparation instructions here.",

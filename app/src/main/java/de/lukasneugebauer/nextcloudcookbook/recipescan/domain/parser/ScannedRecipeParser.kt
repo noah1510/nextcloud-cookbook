@@ -287,25 +287,70 @@ class ScannedRecipeParser {
     }
 
     internal fun splitQuantifiedIngredients(raw: String): List<String> {
+        val trailingQuantities = extractTrailingQuantities(raw.trim())
+        if (trailingQuantities != null) {
+            val (namesPart, quantities) = trailingQuantities
+            val names = splitByConjunction(namesPart)
+            if (names.size > 1 && names.size == quantities.size) {
+                return names.zip(quantities) { name, quantity ->
+                    "${normalizeQuantitySpacing(quantity)} $name"
+                }
+            }
+        }
+        return splitByConjunction(raw)
+    }
+
+    /**
+     * Recognizes lfm3-style output such as "Mehl & Backpulver (300g / 1 Pck.)", where the
+     * quantities of several ingredients are collected in one trailing parenthetical group.
+     */
+    private fun extractTrailingQuantities(raw: String): Pair<String, List<String>>? {
+        val match = TRAILING_QUANTITY_GROUP_REGEX.matchEntire(raw) ?: return null
+        val namesPart = match.groupValues[1].trim()
+        if (namesPart.isEmpty()) return null
+        val quantities =
+            match.groupValues[2]
+                .split('/', ';')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        if (quantities.size < 2 || quantities.any { !startsWithQuantity(it) }) return null
+        return namesPart to quantities
+    }
+
+    private fun splitByConjunction(raw: String): List<String> {
         val parts = mutableListOf<String>()
         var parenDepth = 0
         var segmentStart = 0
         var i = 0
         while (i < raw.length) {
-            when (val ch = raw[i]) {
+            val ch = raw[i]
+            when (ch) {
                 '(', '[' -> parenDepth++
                 ')', ']' -> if (parenDepth > 0) parenDepth--
-                ',', ';' -> {
-                    if (parenDepth == 0) {
-                        val hasSpaceAfter = i + 1 < raw.length && raw[i + 1].isWhitespace()
-                        if (ch == ';' || hasSpaceAfter) {
-                            val before = raw.substring(segmentStart, i).trim()
-                            val after = raw.substring(i + 1).trimStart()
-                            if (before.length >= 2 && startsWithQuantity(after)) {
-                                parts += before
-                                segmentStart = i + 1
-                            }
+            }
+            if (parenDepth == 0) {
+                val separatorLength =
+                    when {
+                        ch == ',' || ch == ';' || ch == '&' -> 1
+                        isUndConjunction(raw, i) -> 3
+                        else -> 0
+                    }
+                if (separatorLength > 0) {
+                    val hasSpaceAfter = i + separatorLength < raw.length && raw[i + separatorLength].isWhitespace()
+                    val hasSpaceBefore = i > 0 && raw[i - 1].isWhitespace()
+                    val before = raw.substring(segmentStart, i).trim()
+                    val after = raw.substring(i + separatorLength).trimStart()
+                    val shouldSplit =
+                        when (ch) {
+                            ',' -> hasSpaceAfter && before.length >= 2 && startsWithQuantity(after)
+                            ';' -> before.length >= 2 && startsWithQuantity(after)
+                            '&' -> hasSpaceAfter && hasSpaceBefore && before.length >= 2 && after.isNotEmpty()
+                            else -> before.length >= 2 && after.isNotEmpty()
                         }
+                    if (shouldSplit) {
+                        parts += normalizeQuantitySpacing(before)
+                        segmentStart = i + separatorLength
+                        if (separatorLength == 3) i += 2
                     }
                 }
             }
@@ -313,10 +358,23 @@ class ScannedRecipeParser {
         }
         val tail = raw.substring(segmentStart).trim()
         if (tail.isNotEmpty()) {
-            parts += tail
+            parts += normalizeQuantitySpacing(tail)
         }
         return parts
     }
+
+    private fun isUndConjunction(
+        raw: String,
+        index: Int,
+    ): Boolean {
+        if (index + 3 > raw.length) return false
+        if (!raw.substring(index, index + 3).equals("und", ignoreCase = true)) return false
+        val hasSpaceBefore = index > 0 && raw[index - 1].isWhitespace()
+        val hasSpaceAfter = index + 3 < raw.length && raw[index + 3].isWhitespace()
+        return hasSpaceBefore && hasSpaceAfter
+    }
+
+    private fun normalizeQuantitySpacing(quantity: String): String = quantity.replace(LEADING_NUMBER_REGEX, "$1 ")
 
     private fun startsWithQuantity(text: String): Boolean {
         val first = text.firstOrNull() ?: return false
@@ -354,7 +412,7 @@ class ScannedRecipeParser {
                         if (item != null && item.isJsonPrimitive) item.asString else null
                     }
                 element.isJsonPrimitive && element.asJsonPrimitive.isString ->
-                    element.asString.split('\n', ',')
+                    element.asString.split('\n', ',', ';')
                 else -> emptyList()
             }
 
@@ -393,6 +451,8 @@ class ScannedRecipeParser {
         private val FIRST_POSITIVE_INT_REGEX = Regex("\\d+")
         private val HOURS_REGEX = Regex("(\\d+(?:[.,]\\d+)?)\\s*(?:h|hr|hrs|hour|hours|std\\.?|stunde|stunden)\\b")
         private val MINUTES_REGEX = Regex("(\\d+)\\s*(?:m|min\\.?|mins|minute|minutes|minuten)\\b")
+        private val TRAILING_QUANTITY_GROUP_REGEX = Regex("^(.+?)\\s*\\(([^()]*)\\)\\s*$")
+        private val LEADING_NUMBER_REGEX = Regex("^(\\d+(?:[.,]\\d+)?)(?=[^\\d\\s\\-/.,])")
         private val STANDALONE_HEADING_REGEX = Regex("^([^:\\d]{2,40}):$")
         private val INLINE_SECTION_INGREDIENT_REGEX = Regex("^([^:\\d]{2,40}):\\s+(.+)$")
         private val NON_SECTION_PREFIXES =

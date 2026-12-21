@@ -205,6 +205,35 @@ class ScannedRecipeParserUnitTest {
     }
 
     @Test
+    fun `splits ampersand and und grouped ingredients with trailing quantities`() {
+        assertEquals(
+            listOf("300 g Mehl", "1 Pck. Backpulver"),
+            parser.normalizeIngredients(listOf("Mehl & Backpulver (300g / 1 Pck.)")),
+        )
+        assertEquals(
+            listOf("200 g Zucker", "1 Prise Salz"),
+            parser.normalizeIngredients(listOf("Zucker und Salz (200 g / 1 Prise)")),
+        )
+        assertEquals(
+            listOf("300 g Mehl", "1 Pck. Backpulver"),
+            parser.normalizeIngredients(listOf("300g Mehl & 1Pck. Backpulver")),
+        )
+    }
+
+    @Test
+    fun `keeps quantity ranges and parenthesized sub-ingredients intact`() {
+        val ingredients = listOf("100 g Nüsse (50 g Mandeln, 50 g Haselnüsse)", "2-3 EL Zitronensaft")
+        assertEquals(ingredients, parser.normalizeIngredients(ingredients))
+
+        val raw =
+            """{"name":"Test","ingredients":"250 g Mehl; 200 g Zucker","instructions":["Backen."]}"""
+        assertEquals(
+            listOf("250 g Mehl", "200 g Zucker"),
+            parser.parse(raw).getOrThrow().ingredients,
+        )
+    }
+
+    @Test
     fun `normalizes standalone section labels and avoids duplicate markdown headings`() {
         val normalized =
             parser.normalizeIngredients(

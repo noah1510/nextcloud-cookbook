@@ -35,10 +35,14 @@ class CropRectAndVlmCatalogUnitTest {
 
     @Test
     fun `model catalog contains valid official Hugging Face GGUF and mmproj artifacts`() {
-        assertEquals(listOf(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0), VlmModelCatalog.allModels)
+        assertEquals(9, VlmModelCatalog.allModels.size)
+        assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.allModels.first())
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById(null))
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById("unknown-id"))
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById("lfm2.5-vl-1.6b-q4_0"))
+        assertEquals(VlmModelCatalog.QWEN3_5_0_8B_Q4_0, VlmModelCatalog.findById("qwen3.5-0.8b-q4_0"))
+        assertEquals(VlmModelCatalog.MINICPM_V_4_7_1B_Q4_0, VlmModelCatalog.findById("minicpm-v-4.7-1b-q4_0"))
+        assertEquals(VlmModelCatalog.SMOLVLM2_500M_Q8_0, VlmModelCatalog.findById("smolvlm2-500m-q8_0"))
         assertTrue("lfm2.5-vl-1.6b-q4_0" in VlmModelCatalog.retiredModelIds)
         assertTrue(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.supportsThinking)
         assertFalse(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.supportsThinkingEffort)
@@ -47,17 +51,38 @@ class CropRectAndVlmCatalogUnitTest {
         assertEquals("</think>", VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.thinkingStopMarker)
         assertTrue(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.maxThinkingTokens > 0)
 
+        val uniqueIds = VlmModelCatalog.allModels.map { it.id }.toSet()
+        assertEquals("Catalog IDs must be unique", VlmModelCatalog.allModels.size, uniqueIds.size)
+
         val sha256Regex = Regex("^[0-9a-f]{64}$")
         VlmModelCatalog.allModels.forEach { spec ->
+            assertFalse(spec.isCustom)
+            assertTrue(spec.hasDownloadUrls)
             assertTrue(spec.totalSizeBytes > 0L)
+            assertTrue(spec.licenseUrl.startsWith("https://"))
             assertEquals(2, spec.artifacts.size)
             spec.artifacts.forEach { artifact ->
-                assertTrue(artifact.downloadUrl.startsWith("https://huggingface.co/LiquidAI/"))
+                assertTrue(
+                    "Unexpected URL for ${artifact.fileName}: ${artifact.downloadUrl}",
+                    artifact.downloadUrl.startsWith("https://huggingface.co/") &&
+                        artifact.downloadUrl.contains("/resolve/main/"),
+                )
                 assertTrue(artifact.fileName.endsWith(".gguf"))
                 assertTrue(artifact.sizeBytes > 0L)
                 assertTrue("Invalid SHA-256 for ${artifact.fileName}", sha256Regex.matches(artifact.sha256))
             }
         }
+
+        // Thinking prefixes only set on models that use thinking templates
+        assertEquals("<think></think>", VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.disableThinkingPrefix)
+        assertEquals("<think>\n\n</think>\n\n", VlmModelCatalog.QWEN3_5_0_8B_Q4_0.disableThinkingPrefix)
+        assertEquals("<think>\n\n</think>\n\n", VlmModelCatalog.QWEN3_5_2B_Q4_K_M.disableThinkingPrefix)
+        assertEquals("", VlmModelCatalog.QWEN3_VL_2B_INSTRUCT_Q4_K_M.disableThinkingPrefix)
+        assertEquals("<think>\n\n</think>\n\n", VlmModelCatalog.MINICPM_V_4_7_1B_Q4_0.disableThinkingPrefix)
+        assertEquals("<think>\n\n</think>\n\n", VlmModelCatalog.MINICPM_V_4_6_Q4_K_M.disableThinkingPrefix)
+        assertEquals("", VlmModelCatalog.INTERNVL3_5_1B_Q4_K_M.disableThinkingPrefix)
+        assertEquals("", VlmModelCatalog.INTERNVL3_5_2B_Q4_K_M.disableThinkingPrefix)
+        assertEquals("", VlmModelCatalog.SMOLVLM2_500M_Q8_0.disableThinkingPrefix)
     }
 
     @Test

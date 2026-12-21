@@ -11,15 +11,33 @@ This document describes the prototype implementation for creating Nextcloud Cook
   - Zero Google ML Kit, zero Play Services, and zero proprietary/closed SDK dependencies (no closed LEAP SDK).
   - Model weights (~1.2 GB) are **not bundled** in the APK; users opt in and download/verify/delete them in app-private storage (`filesDir/vlm_models/`).
 
-## Supported Model (Official Hugging Face GGUF + `mmproj`)
+## Supported Local Models (Preselected Catalog + Custom Models)
 
-| Model | GGUF Weights | Vision Projector (`mmproj`) | Total Download | Recommended RAM | Notes |
-| --- | --- | --- | --- | --- | --- |
-| **LFM3-VL-2B (QAD Q4_0)** *(Recommended)* | `LFM3-VL-2B-QAD-Q4_0.gguf` (1001.0 MB) | `mmproj-LFM3-VL-2B-Q8_0.gguf` (193.6 MB) | **~1.17 GiB** (1.25 GB) | **6 GB+** (~2.6 GB inference peak) | Quantization-Aware Distillation checkpoint; multilingual incl. DE/EN/FR/ES/IT; prefilled `<think></think>` disables chain-of-thought for fast JSON output. |
+All preselected models in `VlmModelCatalog` are verified against the pinned `llama.cpp` release (`v1.2.0`) and its `libmtmd` vision projectors. Where available in good quality, **`Q4_0`** weights are preferred to take advantage of `GGML_CPU_KLEIDIAI=ON` ARMv8.2+ acceleration, paired with **`Q8_0`** vision projectors (`mmproj`) to minimize RAM usage and CPU image-encoding latency.
 
-The model is downloaded directly from the official Liquid AI Hugging Face repository (`LiquidAI/LFM3-VL-2B-GGUF`) with HTTP `Range` resume support and SHA-256 checksum verification before activation.
+| Model | GGUF Weights | Vision Projector (`mmproj`) | Total Download | Rec. RAM | License | Notes (`llama.cpp v1.2.0`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **LFM3-VL-2B (QAD Q4_0)** *(Recommended)* | `LFM3-VL-2B-QAD-Q4_0.gguf` (1001.0 MiB) | `mmproj-LFM3-VL-2B-Q8_0.gguf` (193.6 MiB) | **~1.17 GiB** | **6 GB+** | LFM Open License v1.0 | `LiquidAI/LFM3-VL-2B-GGUF` · `lfm3` + `lfm3vl`; `<think></think>` disables chain-of-thought. |
+| **Qwen3.5-0.8B (Q4_0)** | `Qwen3.5-0.8B-Q4_0.gguf` (537.0 MiB) | `mmproj-Qwen3.5-0.8B-Q8_0.gguf` (110.6 MiB) | **~0.63 GiB** | **4 GB+** | Apache 2.0 | `ggml-org/Qwen3.5-0.8B-GGUF` · `qwen35` + `qwen3vl_merger`; KleidiAI `Q4_0`, fast on CPU; `<think>\n\n</think>\n\n`. |
+| **Qwen3.5-2B (Q4_K_M)** | `Qwen3.5-2B.Q4_K_M.gguf` (1211.9 MiB) | `Qwen3.5-2B.mmproj-Q8_0.gguf` (347.8 MiB) | **~1.52 GiB** | **6 GB+** | Apache 2.0 | `mradermacher/Qwen3.5-2B-GGUF` · `qwen35` + `qwen3vl_merger`; strong multilingual OCR; `<think>\n\n</think>\n\n`. |
+| **Qwen3-VL-2B-Instruct (Q4_K_M)** | `Qwen3VL-2B-Instruct-Q4_K_M.gguf` (1056.1 MiB) | `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` (424.4 MiB) | **~1.45 GiB** | **6 GB+** | Apache 2.0 | `Qwen/Qwen3-VL-2B-Instruct-GGUF` · `qwen3vl` + `qwen3vl_merger`; non-thinking instruct model. |
+| **MiniCPM-V 4.7-1B (Q4_0)** | `MiniCPM-V-4_7-1B-Q4_0.gguf` (614.3 MiB) | `mmproj-model-f16.gguf` (1058.7 MiB) | **~1.63 GiB** | **6 GB+** | Apache 2.0 | `openbmb/MiniCPM-V-4.7-1B-gguf` · `qwen35` (`rope.section_order=zyxt`) + `minicpmv4_7` (`v.tok_embd_sep`, 16x compression). Upstream currently ships F16 `mmproj` only (no `Q8_0`). |
+| **MiniCPM-V 4.6 (Q4_K_M)** | `MiniCPM-V-4.6-Q4_K_M.gguf` (504.6 MiB) | `mmproj-MiniCPM-V-4.6-Q8_0.gguf` (694.2 MiB) | **~1.17 GiB** | **4 GB+** | Apache 2.0 | `ggml-org/MiniCPM-V-4.6-GGUF` · `qwen35` + `minicpmv4_6`; lighter MiniCPM-V alternative with `Q8_0` `mmproj`. |
+| **InternVL3.5-1B (Q4_K_M)** | `InternVL3_5-1B.Q4_K_M.gguf` (461.8 MiB) | `InternVL3_5-1B.mmproj-Q8_0.gguf` (319.1 MiB) | **~0.76 GiB** | **4 GB+** | Apache 2.0 | `mradermacher/InternVL3_5-1B-GGUF` · `qwen3` + `internvl`; non-thinking, 896 px max image side. |
+| **InternVL3.5-2B (Q4_K_M)** | `InternVL3_5-2B.Q4_K_M.gguf` (1223.0 MiB) | `InternVL3_5-2B.mmproj-Q8_0.gguf` (326.5 MiB) | **~1.51 GiB** | **6 GB+** | Apache 2.0 | `mradermacher/InternVL3_5-2B-GGUF` · `qwen3` + `internvl`; non-thinking, 896 px max image side. |
+| **SmolVLM2-500M (Q8_0)** | `SmolVLM2-500M-Video-Instruct-Q8_0.gguf` (416.6 MiB) | `mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf` (103.7 MiB) | **~0.51 GiB** | **4 GB+** | Apache 2.0 | `ggml-org/SmolVLM2-500M-Video-Instruct-GGUF` · `llama` + `idefics3`; smallest total footprint; uses native `llama_chat_apply_template` SmolVLM formatting. |
 
-> **Model License Note**: LFM3-VL-2B is released under the **LFM Open License v1.0**. Because weights are downloaded optionally by the user at runtime and never bundled in the APK, the app binary itself remains MIT-licensed.
+Every preselected model is downloaded directly from Hugging Face with HTTP `Range` resume support, GGUF header validation, and SHA-256 checksum verification before activation.
+
+### Adding Custom Local Models
+
+In **AI recipe scanner** settings (`VlmModelSettingsScreen`), users select the active local model via a Material 3 combobox (`ExposedDropdownMenuBox`) and can add arbitrary `llama.cpp`/`libmtmd`-compatible GGUF + `mmproj` models via **Add model**:
+
+- **Download URL mode**: Provide a display name plus HTTP(S) URLs for the LLM `.gguf` and `mmproj` `.gguf` files, with optional SHA-256 checksums, max image dimension (default `1024` px), and optional disable-thinking prefix.
+- **Local files mode (Storage Access Framework)**: Pick existing LLM and `mmproj` `.gguf` files from device storage; the app copies them into app-private storage (`filesDir/vlm_models/<custom-id>/`) and checks for valid `GGUF` magic headers.
+- Custom model definitions are persisted in DataStore (`custom_vlm_models_json`), appear directly in the model combobox, work with `LlamaVlmRecipeExtractor` and `LocalConfigurationDiagnostics`, and can be removed (deleting both definition and files) at any time.
+
+> **Model License Note**: Weights are downloaded or imported optionally by the user at runtime and never bundled in the APK, so the app binary itself remains MIT-licensed.
 
 ## OpenAI-Compatible API (Optional)
 

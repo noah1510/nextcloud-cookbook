@@ -12,6 +12,7 @@ data class Preferences(
     val selectedVlmModelId: String = Constants.DEFAULT_VLM_MODEL_ID,
     val localVlmThinkingEnabled: Boolean = false,
     val localVlmThinkingEffort: String = "medium",
+    val customVlmModelsJson: String = "",
     val openAiBaseUrl: String = "",
     val openAiApiKey: String = "",
     val openAiModelId: String = "",

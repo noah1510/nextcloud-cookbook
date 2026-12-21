@@ -1,5 +1,6 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -11,6 +12,10 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmC
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiConfigurationDiagnostics
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmModelHelper
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmModelRecord
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmSourceType
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmValidationError
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationCheckCatalog
@@ -33,6 +38,23 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+data class CustomModelDialogState(
+    val isVisible: Boolean = false,
+    val sourceType: CustomVlmSourceType = CustomVlmSourceType.URL,
+    val displayName: String = "",
+    val modelUrl: String = "",
+    val mmprojUrl: String = "",
+    val modelSha256: String = "",
+    val mmprojSha256: String = "",
+    val modelUri: Uri? = null,
+    val modelFileName: String = "",
+    val mmprojUri: Uri? = null,
+    val mmprojFileName: String = "",
+    val maxImageDimension: String = CustomVlmModelRecord.DEFAULT_MAX_IMAGE_DIMENSION.toString(),
+    val disableThinkingPrefix: String = "",
+    val error: UiText? = null,
+)
+
 data class VlmModelSettingsUiState(
     val models: List<VlmModelSpec> = VlmModelCatalog.allModels,
     val selectedModelId: String = VlmModelCatalog.DEFAULT_MODEL_ID,
@@ -54,12 +76,17 @@ data class VlmModelSettingsUiState(
     val openAiStatusMessage: UiText? = null,
     val openAiTest: VlmConfigurationTestState = VlmConfigurationTestState(),
     val localTest: VlmConfigurationTestState = VlmConfigurationTestState(),
+    val customModelDialog: CustomModelDialogState = CustomModelDialogState(),
 ) {
+    val selectedModel: VlmModelSpec
+        get() = models.firstOrNull { it.id == selectedModelId } ?: VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0
+
     val selectedOpenAiModelSupportsThinking: Boolean
         get() = openAiModelCapabilities[openAiModelIdDraft.trim()] != false
 }
 
 private data class VlmModelSettingsSnapshot(
+    val models: List<VlmModelSpec>,
     val selectedModelId: String,
     val localThinkingConfig: VlmThinkingConfig,
     val modelStates: Map<String, VlmModelDownloadState>,
@@ -102,13 +129,18 @@ class VlmModelSettingsViewModel
                 }
             }
             combine(
-                modelRepository.selectedModelIdFlow,
-                modelRepository.localThinkingConfigFlow,
+                combine(
+                    modelRepository.allModelsFlow,
+                    modelRepository.selectedModelIdFlow,
+                    modelRepository.localThinkingConfigFlow,
+                    ::Triple,
+                ),
                 modelRepository.modelStates,
                 modelRepository.useOpenAiCompatibleFlow,
                 modelRepository.openAiConfigFlow,
-            ) { selectedModelId, localThinkingConfig, modelStates, useOpenAiCompatible, openAiConfig ->
+            ) { (models, selectedModelId, localThinkingConfig), modelStates, useOpenAiCompatible, openAiConfig ->
                 VlmModelSettingsSnapshot(
+                    models = models,
                     selectedModelId = selectedModelId,
                     localThinkingConfig = localThinkingConfig,
                     modelStates = modelStates,
@@ -118,7 +150,7 @@ class VlmModelSettingsViewModel
             }.onEach { snapshot ->
                 _uiState.update { current ->
                     current.copy(
-                        models = VlmModelCatalog.allModels,
+                        models = snapshot.models,
                         selectedModelId = snapshot.selectedModelId,
                         localThinkingConfig = snapshot.localThinkingConfig,
                         modelStates = snapshot.modelStates,
@@ -166,6 +198,246 @@ class VlmModelSettingsViewModel
                 }
             }
         }
+
+        fun openAddCustomModelDialog() {
+            _uiState.update {
+                it.copy(
+                    customModelDialog = CustomModelDialogState(isVisible = true),
+                )
+            }
+        }
+
+        fun dismissAddCustomModelDialog() {
+            _uiState.update {
+                it.copy(
+                    customModelDialog = CustomModelDialogState(isVisible = false),
+                )
+            }
+        }
+
+        fun onCustomModelSourceTypeChange(sourceType: CustomVlmSourceType) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            sourceType = sourceType,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomModelDisplayNameChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            displayName = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomModelUrlChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            modelUrl = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomMmprojUrlChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            mmprojUrl = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomModelSha256Change(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            modelSha256 = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomMmprojSha256Change(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            mmprojSha256 = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomModelFilePicked(uri: Uri) {
+            val fileName = modelRepository.resolveDisplayName(uri).orEmpty().ifBlank { "model.gguf" }
+            _uiState.update { current ->
+                val dialog = current.customModelDialog
+                val suggestedName =
+                    if (dialog.displayName.isBlank()) {
+                        CustomVlmModelHelper.suggestDisplayNameFromFileName(fileName)
+                    } else {
+                        dialog.displayName
+                    }
+                current.copy(
+                    customModelDialog =
+                        dialog.copy(
+                            displayName = suggestedName,
+                            modelUri = uri,
+                            modelFileName = fileName,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomMmprojFilePicked(uri: Uri) {
+            val fileName = modelRepository.resolveDisplayName(uri).orEmpty().ifBlank { "mmproj.gguf" }
+            _uiState.update { current ->
+                current.copy(
+                    customModelDialog =
+                        current.customModelDialog.copy(
+                            mmprojUri = uri,
+                            mmprojFileName = fileName,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomMaxImageDimensionChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            maxImageDimension = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun onCustomDisableThinkingPrefixChange(value: String) {
+            _uiState.update {
+                it.copy(
+                    customModelDialog =
+                        it.customModelDialog.copy(
+                            disableThinkingPrefix = value,
+                            error = null,
+                        ),
+                )
+            }
+        }
+
+        fun submitCustomModel() {
+            val dialog = _uiState.value.customModelDialog
+            val validationError =
+                when (dialog.sourceType) {
+                    CustomVlmSourceType.URL ->
+                        CustomVlmModelHelper.validateUrlInput(
+                            displayName = dialog.displayName,
+                            modelUrl = dialog.modelUrl,
+                            mmprojUrl = dialog.mmprojUrl,
+                            modelSha256 = dialog.modelSha256,
+                            mmprojSha256 = dialog.mmprojSha256,
+                            maxImageDimensionInput = dialog.maxImageDimension,
+                        )
+
+                    CustomVlmSourceType.LOCAL_FILE ->
+                        CustomVlmModelHelper.validateLocalFilesInput(
+                            displayName = dialog.displayName,
+                            hasModelFile = dialog.modelUri != null,
+                            hasMmprojFile = dialog.mmprojUri != null,
+                            maxImageDimensionInput = dialog.maxImageDimension,
+                        )
+                }
+
+            if (validationError != null) {
+                _uiState.update {
+                    it.copy(
+                        customModelDialog = dialog.copy(error = mapValidationError(validationError)),
+                    )
+                }
+                return
+            }
+
+            val maxImageDimension =
+                CustomVlmModelHelper.parseMaxImageDimension(dialog.maxImageDimension)
+                    ?: CustomVlmModelRecord.DEFAULT_MAX_IMAGE_DIMENSION
+
+            _uiState.update {
+                it.copy(customModelDialog = CustomModelDialogState(isVisible = false))
+            }
+
+            viewModelScope.launch {
+                when (dialog.sourceType) {
+                    CustomVlmSourceType.URL -> {
+                        modelRepository.addCustomUrlModel(
+                            displayName = dialog.displayName,
+                            modelUrl = dialog.modelUrl,
+                            mmprojUrl = dialog.mmprojUrl,
+                            modelSha256 = dialog.modelSha256,
+                            mmprojSha256 = dialog.mmprojSha256,
+                            maxImageDimension = maxImageDimension,
+                            disableThinkingPrefix = dialog.disableThinkingPrefix,
+                            startDownloadImmediately = true,
+                        )
+                    }
+
+                    CustomVlmSourceType.LOCAL_FILE -> {
+                        val modelUri = dialog.modelUri ?: return@launch
+                        val mmprojUri = dialog.mmprojUri ?: return@launch
+                        modelRepository.importCustomLocalModel(
+                            displayName = dialog.displayName,
+                            modelUri = modelUri,
+                            mmprojUri = mmprojUri,
+                            modelFileDisplayName = dialog.modelFileName.ifBlank { null },
+                            mmprojFileDisplayName = dialog.mmprojFileName.ifBlank { null },
+                            maxImageDimension = maxImageDimension,
+                            disableThinkingPrefix = dialog.disableThinkingPrefix,
+                        )
+                    }
+                }
+            }
+        }
+
+        private fun mapValidationError(error: CustomVlmValidationError): UiText =
+            when (error) {
+                CustomVlmValidationError.DISPLAY_NAME_REQUIRED ->
+                    UiText.StringResource(R.string.vlm_custom_error_name_required)
+                CustomVlmValidationError.MODEL_URL_INVALID ->
+                    UiText.StringResource(R.string.vlm_custom_error_model_url_invalid)
+                CustomVlmValidationError.MMPROJ_URL_INVALID ->
+                    UiText.StringResource(R.string.vlm_custom_error_mmproj_url_invalid)
+                CustomVlmValidationError.MODEL_FILE_REQUIRED ->
+                    UiText.StringResource(R.string.vlm_custom_error_model_file_required)
+                CustomVlmValidationError.MMPROJ_FILE_REQUIRED ->
+                    UiText.StringResource(R.string.vlm_custom_error_mmproj_file_required)
+                CustomVlmValidationError.MODEL_SHA256_INVALID ->
+                    UiText.StringResource(R.string.vlm_custom_error_model_sha256_invalid)
+                CustomVlmValidationError.MMPROJ_SHA256_INVALID ->
+                    UiText.StringResource(R.string.vlm_custom_error_mmproj_sha256_invalid)
+                CustomVlmValidationError.MAX_IMAGE_DIMENSION_INVALID ->
+                    UiText.StringResource(R.string.vlm_custom_error_max_image_dim_invalid)
+            }
 
         fun onOpenAiBaseUrlChange(value: String) {
             _uiState.update {
@@ -444,7 +716,7 @@ class VlmModelSettingsViewModel
 
         fun testSelectedLocalModel() {
             if (localTestJob?.isCompleted == false) return
-            val spec = VlmModelCatalog.findById(_uiState.value.selectedModelId)
+            val spec = _uiState.value.selectedModel
             _uiState.update {
                 it.copy(
                     localTest =

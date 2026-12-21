@@ -1,5 +1,8 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.foundation.clickable
@@ -20,11 +23,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -35,6 +42,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +54,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +76,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -73,12 +87,12 @@ import de.lukasneugebauer.nextcloudcookbook.core.presentation.MainGraph
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.DefaultOutlinedTextField
 import de.lukasneugebauer.nextcloudcookbook.core.presentation.components.HideBottomNavigation
 import de.lukasneugebauer.nextcloudcookbook.core.util.openInBrowser
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmSourceType
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckId
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResult
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigurationTestState
-import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
@@ -92,6 +106,12 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val selectedModel = uiState.selectedModel
+    val selectedModelState = uiState.modelStates[selectedModel.id] ?: VlmModelDownloadState.NotInstalled
+    val preselectedModels = uiState.models.filterNot { it.isCustom }
+    val installedCatalogCount =
+        preselectedModels.count { uiState.modelStates[it.id] is VlmModelDownloadState.Installed }
+    var catalogExpanded by rememberSaveable { mutableStateOf(false) }
 
     HideBottomNavigation()
 
@@ -144,13 +164,48 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 onCancelTestEndpointClick = viewModel::cancelOpenAiEndpointTest,
             )
 
-            Text(
-                text = stringResource(id = R.string.vlm_settings_models_section),
-                style = MaterialTheme.typography.titleMedium,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(id = R.string.vlm_settings_models_section),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = viewModel::openAddCustomModelDialog) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = stringResource(id = R.string.vlm_custom_add_button))
+                }
+            }
+
+            VlmModelSelectorCombobox(
+                models = uiState.models,
+                selectedModel = selectedModel,
+                modelStates = uiState.modelStates,
+                onSelectModel = viewModel::selectModel,
+            )
+
+            VlmModelCard(
+                spec = selectedModel,
+                state = selectedModelState,
+                isSelected = !uiState.useOpenAiCompatible && uiState.selectedModelId == selectedModel.id,
+                capability = uiState.deviceCapability,
+                onDownloadClick = { viewModel.downloadModel(selectedModel.id) },
+                onCancelClick = { viewModel.cancelDownload(selectedModel.id) },
+                onSelectClick = { viewModel.selectModel(selectedModel.id) },
+                onDeleteClick = { viewModel.deleteModel(selectedModel.id) },
+                onLicenseClick = {
+                    if (selectedModel.licenseUrl.isNotBlank()) {
+                        selectedModel.licenseUrl.toUri().openInBrowser(context)
+                    }
+                },
             )
 
             LocalModelTestCard(
-                selectedModel = VlmModelCatalog.findById(uiState.selectedModelId),
+                selectedModel = selectedModel,
                 thinkingConfig = uiState.localThinkingConfig,
                 testState = uiState.localTest,
                 onThinkingEnabledChange = viewModel::setLocalThinkingEnabled,
@@ -159,22 +214,451 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 onCancelTestClick = viewModel::cancelLocalModelTest,
             )
 
-            uiState.models.forEach { spec ->
-                val state = uiState.modelStates[spec.id] ?: VlmModelDownloadState.NotInstalled
-                VlmModelCard(
-                    spec = spec,
-                    state = state,
-                    isSelected = !uiState.useOpenAiCompatible && uiState.selectedModelId == spec.id,
-                    capability = uiState.deviceCapability,
-                    onDownloadClick = { viewModel.downloadModel(spec.id) },
-                    onCancelClick = { viewModel.cancelDownload(spec.id) },
-                    onSelectClick = { viewModel.selectModel(spec.id) },
-                    onDeleteClick = { viewModel.deleteModel(spec.id) },
-                    onLicenseClick = { spec.licenseUrl.toUri().openInBrowser(context) },
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors =
+                    CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { catalogExpanded = !catalogExpanded }
+                            .padding(dimensionResource(id = R.dimen.padding_m)),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(id = R.string.vlm_settings_catalog_section),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text =
+                                stringResource(
+                                    id = R.string.vlm_settings_catalog_summary,
+                                    installedCatalogCount,
+                                    preselectedModels.size,
+                                ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector =
+                            if (catalogExpanded) {
+                                Icons.Default.ExpandLess
+                            } else {
+                                Icons.Default.ExpandMore
+                            },
+                        contentDescription = null,
+                    )
+                }
+            }
+
+            if (catalogExpanded) {
+                preselectedModels.forEach { spec ->
+                    val state = uiState.modelStates[spec.id] ?: VlmModelDownloadState.NotInstalled
+                    VlmModelCard(
+                        spec = spec,
+                        state = state,
+                        isSelected = !uiState.useOpenAiCompatible && uiState.selectedModelId == spec.id,
+                        capability = uiState.deviceCapability,
+                        onDownloadClick = { viewModel.downloadModel(spec.id) },
+                        onCancelClick = { viewModel.cancelDownload(spec.id) },
+                        onSelectClick = { viewModel.selectModel(spec.id) },
+                        onDeleteClick = { viewModel.deleteModel(spec.id) },
+                        onLicenseClick = {
+                            if (spec.licenseUrl.isNotBlank()) {
+                                spec.licenseUrl.toUri().openInBrowser(context)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (uiState.customModelDialog.isVisible) {
+        AddCustomVlmModelDialog(
+            state = uiState.customModelDialog,
+            onDismiss = viewModel::dismissAddCustomModelDialog,
+            onSourceTypeChange = viewModel::onCustomModelSourceTypeChange,
+            onDisplayNameChange = viewModel::onCustomModelDisplayNameChange,
+            onModelUrlChange = viewModel::onCustomModelUrlChange,
+            onMmprojUrlChange = viewModel::onCustomMmprojUrlChange,
+            onModelSha256Change = viewModel::onCustomModelSha256Change,
+            onMmprojSha256Change = viewModel::onCustomMmprojSha256Change,
+            onModelFilePicked = viewModel::onCustomModelFilePicked,
+            onMmprojFilePicked = viewModel::onCustomMmprojFilePicked,
+            onMaxImageDimensionChange = viewModel::onCustomMaxImageDimensionChange,
+            onDisableThinkingPrefixChange = viewModel::onCustomDisableThinkingPrefixChange,
+            onConfirm = viewModel::submitCustomModel,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun VlmModelSelectorCombobox(
+    models: List<VlmModelSpec>,
+    selectedModel: VlmModelSpec,
+    modelStates: Map<String, VlmModelDownloadState>,
+    onSelectModel: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = selectedModel.displayName,
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text(text = stringResource(id = R.string.vlm_settings_model_combobox_label)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            modifier =
+                Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            models.forEach { spec ->
+                val state = modelStates[spec.id] ?: VlmModelDownloadState.NotInstalled
+                val statusLabel = modelStateSummaryLabel(spec = spec, state = state)
+                DropdownMenuItem(
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = spec.displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (spec.id == selectedModel.id) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color =
+                                    if (state is VlmModelDownloadState.Installed) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    trailingIcon = {
+                        if (spec.id == selectedModel.id) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    },
+                    onClick = {
+                        onSelectModel(spec.id)
+                        expanded = false
+                    },
                 )
             }
         }
     }
+}
+
+@Composable
+private fun modelStateSummaryLabel(
+    spec: VlmModelSpec,
+    state: VlmModelDownloadState,
+): String {
+    val prefix =
+        when {
+            spec.isCustom -> stringResource(id = R.string.vlm_custom_badge) + " · "
+            spec.isRecommended -> stringResource(id = R.string.vlm_settings_recommended_badge) + " · "
+            else -> ""
+        }
+    val status =
+        when (state) {
+            is VlmModelDownloadState.Installed -> {
+                val gb = state.totalBytesOnDisk.toDouble() / BYTES_PER_GIB
+                stringResource(id = R.string.vlm_settings_installed_size, gb)
+            }
+
+            is VlmModelDownloadState.Downloading -> {
+                if (state.isIndeterminate) {
+                    stringResource(
+                        id = R.string.vlm_settings_status_downloading_indeterminate,
+                        state.currentFileIndex,
+                        state.totalFiles,
+                        state.currentFileName,
+                    )
+                } else {
+                    stringResource(
+                        id = R.string.vlm_settings_status_downloading,
+                        state.currentFileIndex,
+                        state.totalFiles,
+                        state.currentFileName,
+                        (state.progress * 100f).toInt(),
+                    )
+                }
+            }
+
+            is VlmModelDownloadState.Importing -> {
+                stringResource(
+                    id = R.string.vlm_settings_status_importing_indeterminate,
+                    state.currentFileIndex,
+                    state.totalFiles,
+                    state.currentFileName,
+                )
+            }
+
+            is VlmModelDownloadState.Verifying ->
+                stringResource(id = R.string.vlm_settings_status_verifying, state.currentFileName)
+
+            is VlmModelDownloadState.Error -> state.message
+
+            is VlmModelDownloadState.NotInstalled -> {
+                if (spec.totalSizeBytes > 0L) {
+                    val gb = spec.totalSizeBytes.toDouble() / BYTES_PER_GIB
+                    stringResource(id = R.string.vlm_settings_download_size, gb)
+                } else {
+                    stringResource(id = R.string.vlm_settings_status_not_downloaded)
+                }
+            }
+        }
+    return prefix + status
+}
+
+@Composable
+private fun AddCustomVlmModelDialog(
+    state: CustomModelDialogState,
+    onDismiss: () -> Unit,
+    onSourceTypeChange: (CustomVlmSourceType) -> Unit,
+    onDisplayNameChange: (String) -> Unit,
+    onModelUrlChange: (String) -> Unit,
+    onMmprojUrlChange: (String) -> Unit,
+    onModelSha256Change: (String) -> Unit,
+    onMmprojSha256Change: (String) -> Unit,
+    onModelFilePicked: (Uri) -> Unit,
+    onMmprojFilePicked: (Uri) -> Unit,
+    onMaxImageDimensionChange: (String) -> Unit,
+    onDisableThinkingPrefixChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+) {
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+
+    val modelFileLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri?.let(onModelFilePicked)
+        }
+    val mmprojFileLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri?.let(onMmprojFilePicked)
+        }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(id = R.string.vlm_custom_dialog_title)) },
+        text = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.sourceType == CustomVlmSourceType.URL,
+                        onClick = { onSourceTypeChange(CustomVlmSourceType.URL) },
+                        label = { Text(text = stringResource(id = R.string.vlm_custom_source_url)) },
+                    )
+                    FilterChip(
+                        selected = state.sourceType == CustomVlmSourceType.LOCAL_FILE,
+                        onClick = { onSourceTypeChange(CustomVlmSourceType.LOCAL_FILE) },
+                        label = { Text(text = stringResource(id = R.string.vlm_custom_source_local)) },
+                    )
+                }
+
+                DefaultOutlinedTextField(
+                    value = state.displayName,
+                    onValueChange = onDisplayNameChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(text = stringResource(id = R.string.vlm_custom_name_label)) },
+                    placeholder = { Text(text = stringResource(id = R.string.vlm_custom_name_placeholder)) },
+                    singleLine = true,
+                )
+
+                when (state.sourceType) {
+                    CustomVlmSourceType.URL -> {
+                        DefaultOutlinedTextField(
+                            value = state.modelUrl,
+                            onValueChange = onModelUrlChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(text = stringResource(id = R.string.vlm_custom_model_url_label)) },
+                            placeholder = { Text(text = stringResource(id = R.string.vlm_custom_url_placeholder)) },
+                            keyboardOptions =
+                                KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Next,
+                                ),
+                            singleLine = true,
+                        )
+                        DefaultOutlinedTextField(
+                            value = state.mmprojUrl,
+                            onValueChange = onMmprojUrlChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(text = stringResource(id = R.string.vlm_custom_mmproj_url_label)) },
+                            placeholder = { Text(text = stringResource(id = R.string.vlm_custom_url_placeholder)) },
+                            keyboardOptions =
+                                KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Done,
+                                ),
+                            singleLine = true,
+                        )
+                    }
+
+                    CustomVlmSourceType.LOCAL_FILE -> {
+                        OutlinedButton(
+                            onClick = { modelFileLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text =
+                                    state.modelFileName.ifBlank {
+                                        stringResource(id = R.string.vlm_custom_pick_model_file)
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { mmprojFileLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text =
+                                    state.mmprojFileName.ifBlank {
+                                        stringResource(id = R.string.vlm_custom_pick_mmproj_file)
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = stringResource(id = R.string.vlm_custom_local_copy_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = { showAdvanced = !showAdvanced },
+                    modifier = Modifier.align(Alignment.Start),
+                ) {
+                    Text(text = stringResource(id = R.string.vlm_custom_advanced_options))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector =
+                            if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                    )
+                }
+
+                if (showAdvanced) {
+                    DefaultOutlinedTextField(
+                        value = state.maxImageDimension,
+                        onValueChange = onMaxImageDimensionChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(text = stringResource(id = R.string.vlm_custom_max_image_dim_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                    )
+                    DefaultOutlinedTextField(
+                        value = state.disableThinkingPrefix,
+                        onValueChange = onDisableThinkingPrefixChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(text = stringResource(id = R.string.vlm_custom_thinking_prefix_label)) },
+                        placeholder = { Text(text = stringResource(id = R.string.vlm_custom_thinking_prefix_placeholder)) },
+                        singleLine = true,
+                    )
+                    Text(
+                        text = stringResource(id = R.string.vlm_custom_thinking_prefix_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.sourceType == CustomVlmSourceType.URL) {
+                        DefaultOutlinedTextField(
+                            value = state.modelSha256,
+                            onValueChange = onModelSha256Change,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(text = stringResource(id = R.string.vlm_custom_model_sha256_label)) },
+                            singleLine = true,
+                        )
+                        DefaultOutlinedTextField(
+                            value = state.mmprojSha256,
+                            onValueChange = onMmprojSha256Change,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(text = stringResource(id = R.string.vlm_custom_mmproj_sha256_label)) },
+                            singleLine = true,
+                        )
+                    }
+                }
+
+                state.error?.let { error ->
+                    Text(
+                        text = error.asString(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(
+                    text =
+                        stringResource(
+                            id =
+                                if (state.sourceType == CustomVlmSourceType.URL) {
+                                    R.string.vlm_custom_save_and_download
+                                } else {
+                                    R.string.vlm_custom_import_action
+                                },
+                        ),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(id = R.string.recipe_scan_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -804,29 +1288,37 @@ internal fun VlmModelCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (spec.isRecommended) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(text = stringResource(id = R.string.vlm_settings_recommended_badge)) },
-                    )
+                when {
+                    spec.isCustom -> {
+                        AssistChip(
+                            onClick = {},
+                            label = { Text(text = stringResource(id = R.string.vlm_custom_badge)) },
+                        )
+                    }
+
+                    spec.isRecommended -> {
+                        AssistChip(
+                            onClick = {},
+                            label = { Text(text = stringResource(id = R.string.vlm_settings_recommended_badge)) },
+                        )
+                    }
                 }
             }
 
-            val sizeGb = spec.totalSizeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+            val sizeGb = spec.totalSizeBytes.toDouble() / BYTES_PER_GIB
+            val metaLine =
+                if (spec.totalSizeBytes > 0L) {
+                    stringResource(id = R.string.vlm_settings_download_size, sizeGb) + " · " +
+                        stringResource(id = R.string.vlm_settings_ram_requirement, spec.recommendedMinRamGb)
+                } else {
+                    stringResource(id = R.string.vlm_custom_files_summary, spec.modelArtifact.fileName, spec.mmprojArtifact.fileName)
+                }
             Text(
-                text =
-                    stringResource(
-                        id = R.string.vlm_settings_download_size,
-                        sizeGb,
-                    ) + " · " +
-                        stringResource(
-                            id = R.string.vlm_settings_ram_requirement,
-                            spec.recommendedMinRamGb,
-                        ),
+                text = metaLine,
                 style = MaterialTheme.typography.bodySmall,
             )
 
-            if (capability != null && !capability.hasRecommendedRamFor(spec)) {
+            if (capability != null && !spec.isCustom && !capability.hasRecommendedRamFor(spec)) {
                 Text(
                     text = stringResource(id = R.string.recipe_scan_low_ram_warning, spec.recommendedMinRamGb),
                     style = MaterialTheme.typography.bodySmall,
@@ -834,7 +1326,11 @@ internal fun VlmModelCard(
                 )
             }
 
-            if (capability != null && state !is VlmModelDownloadState.Installed && !capability.hasSufficientStorageFor(spec)) {
+            if (capability != null &&
+                spec.totalSizeBytes > 0L &&
+                state !is VlmModelDownloadState.Installed &&
+                !capability.hasSufficientStorageFor(spec)
+            ) {
                 Text(
                     text = stringResource(id = R.string.recipe_scan_low_storage_warning, sizeGb),
                     style = MaterialTheme.typography.bodySmall,
@@ -849,34 +1345,99 @@ internal fun VlmModelCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = onLicenseClick) {
-                            Text(text = stringResource(id = R.string.vlm_settings_license_label, spec.licenseName))
+                        if (spec.isCustom) {
+                            TextButton(onClick = onDeleteClick) {
+                                Icon(imageVector = Icons.Default.Delete, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(text = stringResource(id = R.string.vlm_custom_action_remove))
+                            }
+                        } else if (spec.licenseUrl.isNotBlank()) {
+                            TextButton(onClick = onLicenseClick) {
+                                Text(text = stringResource(id = R.string.vlm_settings_license_label, spec.licenseName))
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
                         }
-                        Button(onClick = onDownloadClick) {
-                            Icon(imageVector = Icons.Default.Download, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = stringResource(id = R.string.vlm_settings_action_download))
+
+                        if (spec.hasDownloadUrls) {
+                            Button(onClick = onDownloadClick) {
+                                Icon(imageVector = Icons.Default.Download, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = stringResource(id = R.string.vlm_settings_action_download))
+                            }
                         }
                     }
                 }
 
                 is VlmModelDownloadState.Downloading -> {
-                    val percent = (state.progress * 100f).toInt()
                     Text(
                         text =
-                            stringResource(
-                                id = R.string.vlm_settings_status_downloading,
-                                state.currentFileIndex,
-                                state.totalFiles,
-                                state.currentFileName,
-                                percent,
-                            ),
+                            if (state.isIndeterminate) {
+                                stringResource(
+                                    id = R.string.vlm_settings_status_downloading_indeterminate,
+                                    state.currentFileIndex,
+                                    state.totalFiles,
+                                    state.currentFileName,
+                                )
+                            } else {
+                                stringResource(
+                                    id = R.string.vlm_settings_status_downloading,
+                                    state.currentFileIndex,
+                                    state.totalFiles,
+                                    state.currentFileName,
+                                    (state.progress * 100f).toInt(),
+                                )
+                            },
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    LinearProgressIndicator(
-                        progress = { state.progress },
+                    if (state.isIndeterminate) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(onClick = onCancelClick) {
+                            Text(text = stringResource(id = R.string.recipe_scan_cancel))
+                        }
+                    }
+                }
+
+                is VlmModelDownloadState.Importing -> {
+                    Text(
+                        text =
+                            if (state.isIndeterminate) {
+                                stringResource(
+                                    id = R.string.vlm_settings_status_importing_indeterminate,
+                                    state.currentFileIndex,
+                                    state.totalFiles,
+                                    state.currentFileName,
+                                )
+                            } else {
+                                stringResource(
+                                    id = R.string.vlm_settings_status_importing,
+                                    state.currentFileIndex,
+                                    state.totalFiles,
+                                    state.currentFileName,
+                                    (state.progress * 100f).toInt(),
+                                )
+                            },
+                        style = MaterialTheme.typography.bodySmall,
                     )
+                    if (state.isIndeterminate) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -897,7 +1458,7 @@ internal fun VlmModelCard(
                 }
 
                 is VlmModelDownloadState.Installed -> {
-                    val onDiskGb = state.totalBytesOnDisk.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                    val onDiskGb = state.totalBytesOnDisk.toDouble() / BYTES_PER_GIB
                     Text(
                         text = stringResource(id = R.string.vlm_settings_installed_size, onDiskGb),
                         style = MaterialTheme.typography.bodySmall,
@@ -932,7 +1493,17 @@ internal fun VlmModelCard(
                         TextButton(onClick = onDeleteClick) {
                             Icon(imageVector = Icons.Default.Delete, contentDescription = null)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(text = stringResource(id = R.string.vlm_settings_action_delete))
+                            Text(
+                                text =
+                                    stringResource(
+                                        id =
+                                            if (spec.isCustom) {
+                                                R.string.vlm_custom_action_remove
+                                            } else {
+                                                R.string.vlm_settings_action_delete
+                                            },
+                                    ),
+                            )
                         }
                     }
                 }
@@ -945,10 +1516,22 @@ internal fun VlmModelCard(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Button(onClick = onDownloadClick) {
-                            Text(text = stringResource(id = R.string.error_retry))
+                        if (spec.isCustom) {
+                            TextButton(onClick = onDeleteClick) {
+                                Icon(imageVector = Icons.Default.Delete, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(text = stringResource(id = R.string.vlm_custom_action_remove))
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+                        if (spec.hasDownloadUrls) {
+                            Button(onClick = onDownloadClick) {
+                                Text(text = stringResource(id = R.string.error_retry))
+                            }
                         }
                     }
                 }
@@ -956,3 +1539,5 @@ internal fun VlmModelCard(
         }
     }
 }
+
+private const val BYTES_PER_GIB = 1024.0 * 1024.0 * 1024.0

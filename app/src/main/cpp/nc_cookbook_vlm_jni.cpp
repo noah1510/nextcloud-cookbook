@@ -293,6 +293,61 @@ std::string build_chatml_prompt(
     return prompt;
 }
 
+std::string format_prompt_for_model(
+    const llama_model * model,
+    const std::string & system_prompt,
+    const std::string & user_prompt,
+    const std::string & assistant_prefix,
+    const char * media_marker
+) {
+    const char * model_template = (model != nullptr) ? llama_model_chat_template(model, nullptr) : nullptr;
+    if (model_template != nullptr && model_template[0] != '\0') {
+        const std::string user_with_media = std::string(media_marker) + "\n" + user_prompt;
+        std::vector<llama_chat_message> messages;
+        if (!system_prompt.empty()) {
+            messages.push_back({"system", system_prompt.c_str()});
+        }
+        messages.push_back({"user", user_with_media.c_str()});
+
+        int32_t needed = llama_chat_apply_template(
+            model_template,
+            messages.data(),
+            messages.size(),
+            true,
+            nullptr,
+            0
+        );
+        if (needed > 0) {
+            std::string formatted(static_cast<size_t>(needed), '\0');
+            int32_t written = llama_chat_apply_template(
+                model_template,
+                messages.data(),
+                messages.size(),
+                true,
+                formatted.data(),
+                static_cast<int32_t>(formatted.size()) + 1
+            );
+            if (written > 0) {
+                formatted.resize(static_cast<size_t>(written));
+                if (!assistant_prefix.empty()) {
+                    const bool already_ends_with_prefix =
+                        formatted.size() >= assistant_prefix.size() &&
+                        formatted.compare(
+                            formatted.size() - assistant_prefix.size(),
+                            assistant_prefix.size(),
+                            assistant_prefix
+                        ) == 0;
+                    if (!already_ends_with_prefix) {
+                        formatted += assistant_prefix;
+                    }
+                }
+                return formatted;
+            }
+        }
+    }
+    return build_chatml_prompt(system_prompt, user_prompt, assistant_prefix, media_marker);
+}
+
 bool is_gpu_device(ggml_backend_dev_t dev) {
     if (dev == nullptr) {
         return false;
@@ -773,7 +828,8 @@ ExtractionAttemptResult run_extraction_attempt(
             return result;
         }
 
-        const std::string formatted_prompt = build_chatml_prompt(
+        const std::string formatted_prompt = format_prompt_for_model(
+            model,
             cfg.system_prompt,
             cfg.user_prompt,
             cfg.assistant_prefix,

@@ -82,6 +82,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSele
 import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.components.RecipeCropOverlay
 import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings.DeviceReadinessCard
 import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings.VlmModelCard
+import de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings.VlmModelSelectorCombobox
 import java.io.File
 
 @Destination<MainGraph>
@@ -373,22 +374,36 @@ private fun ModelSetupContent(
             DeviceReadinessCard(capability = capability)
         }
 
-        VlmModelCatalog.allModels.forEach { spec ->
-            val state = uiState.modelStates[spec.id] ?: VlmModelDownloadState.NotInstalled
-            VlmModelCard(
-                spec = spec,
-                state = state,
-                isSelected =
-                    uiState.activeSelection
-                        .let { it is VlmModelSelection.Local && it.spec.id == spec.id },
-                capability = uiState.deviceCapability,
-                onDownloadClick = { onDownloadModel(spec.id) },
-                onCancelClick = { onCancelDownload(spec.id) },
-                onSelectClick = { onSelectModel(spec.id) },
-                onDeleteClick = {},
-                onLicenseClick = { onOpenLicense(spec.licenseUrl) },
-            )
-        }
+        val selectedLocalSpec =
+            (uiState.activeSelection as? VlmModelSelection.Local)?.spec
+                ?: uiState.models.firstOrNull()
+                ?: VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0
+        val selectedState = uiState.modelStates[selectedLocalSpec.id] ?: VlmModelDownloadState.NotInstalled
+
+        VlmModelSelectorCombobox(
+            models = uiState.models,
+            selectedModel = selectedLocalSpec,
+            modelStates = uiState.modelStates,
+            onSelectModel = onSelectModel,
+        )
+
+        VlmModelCard(
+            spec = selectedLocalSpec,
+            state = selectedState,
+            isSelected =
+                uiState.activeSelection
+                    .let { it is VlmModelSelection.Local && it.spec.id == selectedLocalSpec.id },
+            capability = uiState.deviceCapability,
+            onDownloadClick = { onDownloadModel(selectedLocalSpec.id) },
+            onCancelClick = { onCancelDownload(selectedLocalSpec.id) },
+            onSelectClick = { onSelectModel(selectedLocalSpec.id) },
+            onDeleteClick = {},
+            onLicenseClick = {
+                if (selectedLocalSpec.licenseUrl.isNotBlank()) {
+                    onOpenLicense(selectedLocalSpec.licenseUrl)
+                }
+            },
+        )
     }
 }
 

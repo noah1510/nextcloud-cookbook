@@ -17,6 +17,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInference
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSelection
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.service.RecipeExtractionManager
 import de.lukasneugebauer.nextcloudcookbook.recipescan.service.RecipeExtractionState
@@ -69,6 +70,7 @@ sealed interface ScanRecipeStep {
 
 data class ScanRecipeUiState(
     val step: ScanRecipeStep = ScanRecipeStep.ModelRequired,
+    val models: List<VlmModelSpec> = VlmModelCatalog.allModels,
     val activeSelection: VlmModelSelection = VlmModelSelection.Local(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0),
     val isActiveModelReady: Boolean = false,
     val modelStates: Map<String, VlmModelDownloadState> = emptyMap(),
@@ -78,6 +80,7 @@ data class ScanRecipeUiState(
 )
 
 private data class ScanModelSnapshot(
+    val models: List<VlmModelSpec>,
     val activeSelection: VlmModelSelection,
     val isReady: Boolean,
     val modelStates: Map<String, VlmModelDownloadState>,
@@ -118,14 +121,19 @@ class ScanRecipeViewModel
                     }
                 }.launchIn(viewModelScope)
             combine(
-                modelRepository.selectedModelIdFlow,
-                modelRepository.localThinkingConfigFlow,
+                combine(
+                    modelRepository.allModelsFlow,
+                    modelRepository.selectedModelIdFlow,
+                    modelRepository.localThinkingConfigFlow,
+                    ::Triple,
+                ),
                 modelRepository.modelStates,
                 modelRepository.useOpenAiCompatibleFlow,
                 modelRepository.openAiConfigFlow,
-            ) { selectedId, localThinkingConfig, states, useOpenAi, openAiConfig ->
+            ) { (models, selectedId, localThinkingConfig), states, useOpenAi, openAiConfig ->
                 val (activeSelection, isReady) =
                     resolveActiveSelection(
+                        models = models,
                         selectedId = selectedId,
                         localThinkingConfig = localThinkingConfig,
                         states = states,
@@ -133,6 +141,7 @@ class ScanRecipeViewModel
                         openAiConfig = openAiConfig,
                     )
                 ScanModelSnapshot(
+                    models = models,
                     activeSelection = activeSelection,
                     isReady = isReady,
                     modelStates = states,
@@ -149,6 +158,7 @@ class ScanRecipeViewModel
                         }
                     current.copy(
                         step = nextStep,
+                        models = snapshot.models,
                         activeSelection = snapshot.activeSelection,
                         isActiveModelReady = snapshot.isReady,
                         modelStates = snapshot.modelStates,
@@ -465,6 +475,7 @@ class ScanRecipeViewModel
         }
 
         private fun resolveActiveSelection(
+            models: List<VlmModelSpec>,
             selectedId: String,
             localThinkingConfig: VlmThinkingConfig,
             states: Map<String, VlmModelDownloadState>,
@@ -474,12 +485,12 @@ class ScanRecipeViewModel
             if (useOpenAiCompatible && openAiConfig.isConfigured) {
                 return VlmModelSelection.OpenAiCompatible(openAiConfig) to true
             }
-            val selected = VlmModelCatalog.findById(selectedId)
+            val selected = models.firstOrNull { it.id == selectedId } ?: VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0
             if (states[selected.id] is VlmModelDownloadState.Installed) {
                 return VlmModelSelection.Local(selected, localThinkingConfig) to true
             }
             val firstInstalled =
-                VlmModelCatalog.allModels.firstOrNull { states[it.id] is VlmModelDownloadState.Installed }
+                models.firstOrNull { states[it.id] is VlmModelDownloadState.Installed }
             return if (firstInstalled != null) {
                 VlmModelSelection.Local(firstInstalled, localThinkingConfig) to true
             } else {

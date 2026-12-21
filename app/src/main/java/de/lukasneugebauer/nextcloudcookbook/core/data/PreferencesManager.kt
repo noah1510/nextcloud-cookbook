@@ -97,6 +97,7 @@ class PreferencesManager
             val SELECTED_VLM_MODEL_ID = stringPreferencesKey("selected_vlm_model_id")
             val LOCAL_VLM_THINKING_ENABLED = booleanPreferencesKey("local_vlm_thinking_enabled")
             val LOCAL_VLM_THINKING_EFFORT = stringPreferencesKey("local_vlm_thinking_effort")
+            val CUSTOM_VLM_MODELS_JSON = stringPreferencesKey("custom_vlm_models_json")
             val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
             val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
             val OPENAI_MODEL_ID = stringPreferencesKey("openai_model_id")
@@ -134,6 +135,7 @@ class PreferencesManager
                         preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] ?: DEFAULT_VLM_MODEL_ID
                     val localVlmThinkingEnabled = preferences[PreferencesKeys.LOCAL_VLM_THINKING_ENABLED] ?: false
                     val localVlmThinkingEffort = preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] ?: "medium"
+                    val customVlmModelsJson = preferences[PreferencesKeys.CUSTOM_VLM_MODELS_JSON] ?: ""
                     val openAiBaseUrl = preferences[PreferencesKeys.OPENAI_BASE_URL] ?: ""
                     val openAiApiKey = preferences[PreferencesKeys.OPENAI_API_KEY] ?: ""
                     val openAiModelId = preferences[PreferencesKeys.OPENAI_MODEL_ID] ?: ""
@@ -166,6 +168,7 @@ class PreferencesManager
                         selectedVlmModelId = selectedVlmModelId,
                         localVlmThinkingEnabled = localVlmThinkingEnabled,
                         localVlmThinkingEffort = localVlmThinkingEffort,
+                        customVlmModelsJson = customVlmModelsJson,
                         openAiBaseUrl = openAiBaseUrl,
                         openAiApiKey = openAiApiKey,
                         openAiModelId = openAiModelId,
@@ -225,6 +228,11 @@ class PreferencesManager
         suspend fun updateLocalVlmThinkingEffort(effort: String) =
             context.dataStore54.edit { preferences ->
                 preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] = effort
+            }
+
+        suspend fun updateCustomVlmModelsJson(json: String) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.CUSTOM_VLM_MODELS_JSON] = json
             }
 
         suspend fun updateOpenAiCompatibleSettings(

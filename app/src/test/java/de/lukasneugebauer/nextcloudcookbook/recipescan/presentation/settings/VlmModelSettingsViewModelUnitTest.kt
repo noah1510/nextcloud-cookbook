@@ -1,5 +1,6 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.settings
 
+import android.net.Uri
 import de.lukasneugebauer.nextcloudcookbook.R
 import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.LocalConfigurationDiagnostics
@@ -7,6 +8,8 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmC
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiConfigurationDiagnostics
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiModelInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmModelRecord
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CustomVlmSourceType
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckId
@@ -14,6 +17,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResu
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingEffort
 import kotlinx.coroutines.CancellationException
@@ -39,6 +43,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.verify
@@ -70,6 +75,7 @@ class VlmModelSettingsViewModelUnitTest {
                 isNativeLibraryAvailable = true,
             ),
         )
+        whenever(modelRepository.allModelsFlow).thenReturn(MutableStateFlow(VlmModelCatalog.allModels))
         whenever(modelRepository.selectedModelIdFlow).thenReturn(MutableStateFlow(VlmModelCatalog.DEFAULT_MODEL_ID))
         whenever(modelRepository.localThinkingConfigFlow).thenReturn(MutableStateFlow(VlmThinkingConfig()))
         whenever(modelRepository.modelStates).thenReturn(
@@ -273,6 +279,100 @@ class VlmModelSettingsViewModelUnitTest {
                 modelId = "reasoning-model",
                 thinkingEnabled = true,
                 thinkingEffort = VlmThinkingEffort.HIGH,
+            )
+        }
+
+    @Test
+    fun `submitCustomModel validates input and saves custom URL model`() =
+        runTest {
+            val viewModel = createViewModel()
+            runCurrent()
+
+            viewModel.openAddCustomModelDialog()
+            assertTrue(viewModel.uiState.value.customModelDialog.isVisible)
+
+            // Blank name triggers validation error and keeps dialog open
+            viewModel.submitCustomModel()
+            assertTrue(viewModel.uiState.value.customModelDialog.isVisible)
+            assertEquals(
+                R.string.vlm_custom_error_name_required,
+                (viewModel.uiState.value.customModelDialog.error as UiText.StringResource).resId,
+            )
+
+            viewModel.onCustomModelDisplayNameChange("Custom Vision")
+            viewModel.onCustomModelUrlChange("https://example.com/model.gguf")
+            viewModel.onCustomMmprojUrlChange("https://example.com/mmproj.gguf")
+            viewModel.onCustomMaxImageDimensionChange("768")
+            viewModel.onCustomDisableThinkingPrefixChange("<think></think>")
+            viewModel.submitCustomModel()
+            advanceUntilIdle()
+
+            assertFalse(viewModel.uiState.value.customModelDialog.isVisible)
+            verify(modelRepository).addCustomUrlModel(
+                displayName = eq("Custom Vision"),
+                modelUrl = eq("https://example.com/model.gguf"),
+                mmprojUrl = eq("https://example.com/mmproj.gguf"),
+                modelSha256 = eq(""),
+                mmprojSha256 = eq(""),
+                maxImageDimension = eq(768),
+                disableThinkingPrefix = eq("<think></think>"),
+                startDownloadImmediately = eq(true),
+            )
+        }
+
+    @Test
+    fun `custom local file picker suggests display name and tests selected custom model`() =
+        runTest {
+            val customSpec =
+                CustomVlmModelRecord(
+                    id = "custom-imported-1234",
+                    displayName = "Imported Model",
+                    modelFileName = "my-vlm.gguf",
+                    mmprojFileName = "my-mmproj.gguf",
+                    sourceType = CustomVlmSourceType.LOCAL_FILE,
+                ).toModelSpec()
+            val allModelsFlow = MutableStateFlow(VlmModelCatalog.allModels + customSpec)
+            val selectedFlow = MutableStateFlow(customSpec.id)
+            whenever(modelRepository.allModelsFlow).thenReturn(allModelsFlow)
+            whenever(modelRepository.selectedModelIdFlow).thenReturn(selectedFlow)
+
+            val modelUri: Uri = mock()
+            val mmprojUri: Uri = mock()
+            whenever(modelRepository.resolveDisplayName(modelUri)).thenReturn("MyCustom-Q4_0.gguf")
+            whenever(modelRepository.resolveDisplayName(mmprojUri)).thenReturn("mmproj-Q8_0.gguf")
+
+            var testedSpec: VlmModelSpec? = null
+            localDiagnostics.stub {
+                onBlocking { test(any(), any()) } doSuspendableAnswer { invocation ->
+                    testedSpec = invocation.getArgument(0)
+                    listOf(VlmCheckResult(VlmCheckId.LocalRuntime, VlmCheckStatus.Passed))
+                }
+            }
+
+            val viewModel = createViewModel()
+            runCurrent()
+
+            assertEquals(customSpec, viewModel.uiState.value.selectedModel)
+            viewModel.testSelectedLocalModel()
+            advanceUntilIdle()
+            assertEquals(customSpec, testedSpec)
+
+            viewModel.openAddCustomModelDialog()
+            viewModel.onCustomModelSourceTypeChange(CustomVlmSourceType.LOCAL_FILE)
+            viewModel.onCustomModelFilePicked(modelUri)
+            assertEquals("MyCustom-Q4_0", viewModel.uiState.value.customModelDialog.displayName)
+            viewModel.onCustomMmprojFilePicked(mmprojUri)
+            viewModel.submitCustomModel()
+            advanceUntilIdle()
+
+            verify(modelRepository).importCustomLocalModel(
+                displayName = eq("MyCustom-Q4_0"),
+                modelUri = eq(modelUri),
+                mmprojUri = eq(mmprojUri),
+                modelFileDisplayName = eq("MyCustom-Q4_0.gguf"),
+                mmprojFileDisplayName = eq("mmproj-Q8_0.gguf"),
+                maxImageDimension = eq(CustomVlmModelRecord.DEFAULT_MAX_IMAGE_DIMENSION),
+                disableThinkingPrefix = eq(""),
             )
         }
 

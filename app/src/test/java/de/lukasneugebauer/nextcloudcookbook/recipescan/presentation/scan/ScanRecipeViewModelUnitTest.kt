@@ -85,6 +85,7 @@ class ScanRecipeViewModelUnitTest {
                 isNativeLibraryAvailable = true,
             ),
         )
+        whenever(modelRepository.allModelsFlow).thenReturn(MutableStateFlow(VlmModelCatalog.allModels))
         whenever(modelRepository.selectedModelIdFlow).thenReturn(MutableStateFlow(VlmModelCatalog.DEFAULT_MODEL_ID))
         whenever(modelRepository.localThinkingConfigFlow).thenReturn(MutableStateFlow(VlmThinkingConfig()))
         whenever(modelRepository.modelStates).thenReturn(

@@ -206,6 +206,16 @@
     <string name="recipe_scan_manage_models">KI-Einstellungen</string>
     <string name="recipe_scan_active_model">Modell: %1$s</string>
     <string name="recipe_scan_active_model_remote">OpenAI-kompatibles Modell: %1$s</string>
+    <string name="recipe_scan_notification_channel_name">Rezeptanalyse</string>
+    <string name="recipe_scan_notification_channel_description">Zeigt den Fortschritt während der Analyse eines Rezeptfotos an und hält die Analyse im Hintergrund aktiv.</string>
+    <string name="recipe_scan_result_notification_channel_name">Ergebnisse der Rezeptanalyse</string>
+    <string name="recipe_scan_result_notification_channel_description">Benachrichtigt dich, wenn eine Rezeptanalyse im Hintergrund abgeschlossen wird oder fehlschlägt.</string>
+    <string name="recipe_scan_notification_title">Rezept wird analysiert</string>
+    <string name="recipe_scan_notification_complete_title">Rezeptanalyse abgeschlossen</string>
+    <string name="recipe_scan_notification_complete_body">Tippen, um das extrahierte Rezept zu prüfen und zu speichern.</string>
+    <string name="recipe_scan_notification_complete_body_named">„%1$s“ ist bereit zum Prüfen und Speichern.</string>
+    <string name="recipe_scan_notification_failed_title">Rezeptanalyse fehlgeschlagen</string>
+    <string name="recipe_scan_notification_failed_body">Tippen, um Details anzuzeigen oder es erneut zu versuchen.</string>
     <string name="vlm_settings_title">KI-Rezeptscanner</string>
     <string name="vlm_settings_subtitle">On-Device-Modelle und OpenAI-kompatible APIs für den Foto-Import verwalten</string>
     <string name="vlm_settings_privacy_note">Lokale On-Device-Modelle verarbeiten Fotos auf deinem Gerät. Ein OpenAI-kompatibler Endpunkt erhält das gescannte Foto und sendet es an den konfigurierten Server.</string>
@@ -249,4 +259,12 @@
     <string name="vlm_settings_openai_model_required">Gib eine Modell-ID ein oder wähle ein Modell aus.</string>
     <string name="vlm_settings_openai_not_configured">Speichere zuerst einen Endpunkt und ein Modell.</string>
     <string name="vlm_settings_openai_toggle_key_visibility">API-Schlüssel anzeigen/verbergen</string>
+    <string name="recipe_scan_stage_thinking">Denkt nach… (%1$d Token)</string>
+    <string name="vlm_settings_thinking_title">Thinking</string>
+    <string name="vlm_settings_thinking_local_description">Erlaubt dem lokalen Modell, vor dem JSON nachzudenken. Verbessert Kategorie und Keywords, dauert aber länger.</string>
+    <string name="vlm_settings_thinking_openai_description">Aktiviert das Thinking/Reasoning über die Responses API, sofern vom gewählten Modell unterstützt.</string>
+    <string name="vlm_settings_thinking_effort_title">Thinking-Aufwand</string>
+    <string name="vlm_settings_thinking_effort_low">Niedrig</string>
+    <string name="vlm_settings_thinking_effort_medium">Mittel</string>
+    <string name="vlm_settings_thinking_effort_high">Hoch</string>
 </resources>

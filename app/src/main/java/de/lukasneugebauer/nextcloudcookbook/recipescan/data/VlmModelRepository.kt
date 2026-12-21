@@ -14,6 +14,8 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelArti
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +77,14 @@ class VlmModelRepository
         val selectedModelIdFlow: Flow<String> =
             preferencesManager.preferencesFlow.map { VlmModelCatalog.findById(it.selectedVlmModelId).id }
 
+        val localThinkingConfigFlow: Flow<VlmThinkingConfig> =
+            preferencesManager.preferencesFlow.map { preferences ->
+                VlmThinkingConfig(
+                    enabled = preferences.localVlmThinkingEnabled,
+                    effort = VlmThinkingEffort.fromStorageValue(preferences.localVlmThinkingEffort),
+                )
+            }
+
         val useOpenAiCompatibleFlow: Flow<Boolean> =
             preferencesManager.preferencesFlow.map { it.useOpenAiCompatible }
 
@@ -84,6 +94,8 @@ class VlmModelRepository
                     baseUrl = preferences.openAiBaseUrl,
                     apiKey = preferences.openAiApiKey,
                     modelId = preferences.openAiModelId,
+                    thinkingEnabled = preferences.openAiThinkingEnabled,
+                    thinkingEffort = VlmThinkingEffort.fromStorageValue(preferences.openAiThinkingEffort),
                 )
             }
 
@@ -160,12 +172,22 @@ class VlmModelRepository
             preferencesManager.updateUseOpenAiCompatible(false)
         }
 
+        suspend fun setLocalThinkingEnabled(enabled: Boolean) {
+            preferencesManager.updateLocalVlmThinkingEnabled(enabled)
+        }
+
+        suspend fun setLocalThinkingEffort(effort: VlmThinkingEffort) {
+            preferencesManager.updateLocalVlmThinkingEffort(effort.apiValue)
+        }
+
         suspend fun getOpenAiConfig(): OpenAiCompatibleConfig {
             val preferences = preferencesManager.preferencesFlow.first()
             return OpenAiCompatibleConfig(
                 baseUrl = preferences.openAiBaseUrl,
                 apiKey = preferences.openAiApiKey,
                 modelId = preferences.openAiModelId,
+                thinkingEnabled = preferences.openAiThinkingEnabled,
+                thinkingEffort = VlmThinkingEffort.fromStorageValue(preferences.openAiThinkingEffort),
             )
         }
 
@@ -173,11 +195,15 @@ class VlmModelRepository
             baseUrl: String,
             apiKey: String,
             modelId: String,
+            thinkingEnabled: Boolean,
+            thinkingEffort: VlmThinkingEffort,
         ) {
             preferencesManager.updateOpenAiCompatibleSettings(
                 baseUrl = baseUrl.trim(),
                 apiKey = apiKey.trim(),
                 modelId = modelId.trim(),
+                thinkingEnabled = thinkingEnabled,
+                thinkingEffort = thinkingEffort.apiValue,
             )
         }
 

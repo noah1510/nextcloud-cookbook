@@ -7,6 +7,7 @@ sealed interface VlmModelSelection {
 
     data class Local(
         val spec: VlmModelSpec,
+        val thinkingConfig: VlmThinkingConfig = VlmThinkingConfig(),
     ) : VlmModelSelection {
         override val displayName: String
             get() = spec.displayName

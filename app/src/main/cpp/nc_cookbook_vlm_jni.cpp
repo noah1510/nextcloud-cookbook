@@ -24,6 +24,7 @@ constexpr const char * kLogTag = "NcCookbookVlm";
 constexpr jint kStageLoadingModel = 1;
 constexpr jint kStageEncodingImage = 2;
 constexpr jint kStageGenerating = 3;
+constexpr jint kStageThinking = 4;
 
 enum class ExecutionMode : int {
     kUnknown = 0,
@@ -418,6 +419,8 @@ struct ExtractionConfig {
     std::string user_prompt;
     std::string assistant_prefix;
     std::string gbnf_grammar;
+    std::string thinking_stop_marker;
+    int32_t max_thinking_tokens = 0;
     int32_t image_width = 0;
     int32_t image_height = 0;
     int32_t n_threads = 4;
@@ -437,6 +440,122 @@ struct ExtractionAttemptResult {
     std::string generated_utf8;
     std::string error_message;
 };
+
+llama_sampler * build_sampler_chain(
+    const llama_vocab * vocab,
+    const ExtractionConfig & cfg,
+    bool include_grammar
+) {
+    llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
+    llama_sampler * chain = llama_sampler_chain_init(sparams);
+
+    if (include_grammar && !cfg.gbnf_grammar.empty()) {
+        llama_sampler * grammar_sampler = llama_sampler_init_grammar(vocab, cfg.gbnf_grammar.c_str(), "root");
+        if (grammar_sampler != nullptr) {
+            llama_sampler_chain_add(chain, grammar_sampler);
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, kLogTag, "Failed to initialize GBNF grammar; continuing unconstrained.");
+        }
+    }
+
+    if (cfg.repeat_penalty > 1.0f) {
+        llama_sampler_chain_add(
+            chain,
+            llama_sampler_init_penalties(
+                llama_vocab_n_tokens(vocab),
+                64,
+                cfg.repeat_penalty,
+                0.0f,
+                0.0f
+            )
+        );
+    }
+
+    if (cfg.temperature <= 0.0f) {
+        llama_sampler_chain_add(chain, llama_sampler_init_greedy());
+    } else {
+        if (cfg.top_k > 0) {
+            llama_sampler_chain_add(chain, llama_sampler_init_top_k(cfg.top_k));
+        }
+        if (cfg.top_p > 0.0f && cfg.top_p < 1.0f) {
+            llama_sampler_chain_add(chain, llama_sampler_init_top_p(cfg.top_p, 1));
+        }
+        if (cfg.min_p > 0.0f) {
+            llama_sampler_chain_add(chain, llama_sampler_init_min_p(cfg.min_p, 1));
+        }
+        llama_sampler_chain_add(chain, llama_sampler_init_temp(cfg.temperature));
+        llama_sampler_chain_add(chain, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
+    return chain;
+}
+
+std::vector<llama_token> tokenize_marker(
+    const llama_vocab * vocab,
+    const std::string & marker
+) {
+    if (vocab == nullptr || marker.empty()) {
+        return {};
+    }
+    const int32_t max_tokens = static_cast<int32_t>(marker.size()) + 8;
+    std::vector<llama_token> tokens(static_cast<size_t>(max_tokens));
+    int32_t count = llama_tokenize(
+        vocab,
+        marker.c_str(),
+        static_cast<int32_t>(marker.size()),
+        tokens.data(),
+        max_tokens,
+        /*add_special=*/false,
+        /*parse_special=*/true
+    );
+    if (count < 0) {
+        tokens.resize(static_cast<size_t>(-count));
+        count = llama_tokenize(
+            vocab,
+            marker.c_str(),
+            static_cast<int32_t>(marker.size()),
+            tokens.data(),
+            static_cast<int32_t>(tokens.size()),
+            /*add_special=*/false,
+            /*parse_special=*/true
+        );
+    }
+    if (count <= 0) {
+        return {};
+    }
+    tokens.resize(static_cast<size_t>(count));
+    return tokens;
+}
+
+std::string token_to_piece_str(
+    const llama_vocab * vocab,
+    llama_token token,
+    bool special,
+    std::vector<char> & piece_buf
+) {
+    int32_t piece_len = llama_token_to_piece(
+        vocab,
+        token,
+        piece_buf.data(),
+        static_cast<int32_t>(piece_buf.size()),
+        0,
+        special
+    );
+    if (piece_len < 0) {
+        piece_buf.resize(static_cast<size_t>(-piece_len) + 1);
+        piece_len = llama_token_to_piece(
+            vocab,
+            token,
+            piece_buf.data(),
+            static_cast<int32_t>(piece_buf.size()),
+            0,
+            special
+        );
+    }
+    if (piece_len <= 0) {
+        return {};
+    }
+    return std::string(piece_buf.data(), static_cast<size_t>(piece_len));
+}
 
 ExtractionAttemptResult run_extraction_attempt(
     const ExtractionConfig & cfg,
@@ -710,50 +829,8 @@ ExtractionAttemptResult run_extraction_attempt(
         mtmd_bitmap_free(bitmap);
         bitmap = nullptr;
 
-        // 5. Build constrained sampler chain (GBNF JSON grammar + Liquid AI recommended params)
+        // 5. Initialize generation batch and optional unconstrained thinking phase
         const llama_vocab * vocab = llama_model_get_vocab(model);
-        llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
-        sampler = llama_sampler_chain_init(sparams);
-
-        if (!cfg.gbnf_grammar.empty()) {
-            llama_sampler * grammar_sampler = llama_sampler_init_grammar(vocab, cfg.gbnf_grammar.c_str(), "root");
-            if (grammar_sampler != nullptr) {
-                llama_sampler_chain_add(sampler, grammar_sampler);
-            } else {
-                __android_log_print(ANDROID_LOG_WARN, kLogTag, "Failed to initialize GBNF grammar; continuing unconstrained.");
-            }
-        }
-
-        if (cfg.repeat_penalty > 1.0f) {
-            llama_sampler_chain_add(
-                sampler,
-                llama_sampler_init_penalties(
-                    llama_vocab_n_tokens(vocab),
-                    64,
-                    cfg.repeat_penalty,
-                    0.0f,
-                    0.0f
-                )
-            );
-        }
-
-        if (cfg.temperature <= 0.0f) {
-            llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
-        } else {
-            if (cfg.top_k > 0) {
-                llama_sampler_chain_add(sampler, llama_sampler_init_top_k(cfg.top_k));
-            }
-            if (cfg.top_p > 0.0f && cfg.top_p < 1.0f) {
-                llama_sampler_chain_add(sampler, llama_sampler_init_top_p(cfg.top_p, 1));
-            }
-            if (cfg.min_p > 0.0f) {
-                llama_sampler_chain_add(sampler, llama_sampler_init_min_p(cfg.min_p, 1));
-            }
-            llama_sampler_chain_add(sampler, llama_sampler_init_temp(cfg.temperature));
-            llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
-        }
-
-        // 6. Autoregressive token generation loop
         gen_batch = llama_batch_ext_init(lctx);
         if (gen_batch == nullptr) {
             cleanup();
@@ -762,10 +839,137 @@ ExtractionAttemptResult run_extraction_attempt(
             return result;
         }
 
+        auto decode_single_token = [&](llama_token token, bool request_logits) -> int32_t {
+            llama_batch_ext_clear(gen_batch);
+            const int32_t batch_idx = llama_batch_ext_add_token(gen_batch, 0, token);
+            if (batch_idx < 0 ||
+                !llama_batch_ext_set_pos(gen_batch, batch_idx, &n_past) ||
+                !llama_batch_ext_set_output_logits(gen_batch, batch_idx, request_logits)) {
+                return -1000;
+            }
+            const int32_t dec_res = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, gen_batch);
+            if (dec_res == 0) {
+                n_past += 1;
+            }
+            return dec_res;
+        };
+
+        std::vector<char> piece_buf(256);
+
+        if (!cfg.thinking_stop_marker.empty() && cfg.max_thinking_tokens > 0) {
+            const std::vector<llama_token> stop_tokens = tokenize_marker(vocab, cfg.thinking_stop_marker);
+            sampler = build_sampler_chain(vocab, cfg, /*include_grammar=*/false);
+
+            const int32_t json_reserve = std::min<int32_t>(std::max<int32_t>(cfg.max_tokens, 256), 1024);
+            const int32_t available_for_thinking =
+                static_cast<int32_t>(safe_ctx) -
+                static_cast<int32_t>(n_past) -
+                json_reserve -
+                static_cast<int32_t>(stop_tokens.size()) - 2;
+            const int32_t thinking_limit =
+                std::max<int32_t>(0, std::min<int32_t>(cfg.max_thinking_tokens, available_for_thinking));
+
+            std::string thinking_pending_utf8;
+            std::string marker_tail;
+            const size_t max_tail_len = cfg.thinking_stop_marker.size() + 32;
+            bool found_stop_marker = false;
+
+            notify_stage(cb_ctx, kStageThinking, 0.0f, 0, "");
+
+            for (int32_t step = 0; step < thinking_limit; ++step) {
+                if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                    cleanup();
+                    result.error_message = "Inference cancelled by user.";
+                    return result;
+                }
+                if (static_cast<uint32_t>(n_past) >= safe_ctx - 1) {
+                    break;
+                }
+
+                const llama_token token = llama_sampler_sample(sampler, lctx, -1);
+                if (llama_vocab_is_eog(vocab, token)) {
+                    break;
+                }
+
+                const int32_t dec_res = decode_single_token(token, /*request_logits=*/true);
+                if (dec_res != 0) {
+                    cleanup();
+                    if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                        result.error_message = "Inference cancelled during thinking.";
+                    } else if (dec_res == -1000) {
+                        result.error_message = "Failed to populate llama_batch_ext.";
+                    } else {
+                        result.can_fallback_to_cpu = use_gpu && !emitted_any_token;
+                        result.error_message = append_native_log_detail(
+                            "llama_process decode failed with code " + std::to_string(dec_res)
+                        );
+                    }
+                    return result;
+                }
+
+                emitted_any_token = true;
+
+                if (stop_tokens.size() == 1 && token == stop_tokens[0]) {
+                    found_stop_marker = true;
+                    break;
+                }
+
+                const std::string special_piece = token_to_piece_str(vocab, token, /*special=*/true, piece_buf);
+                if (!special_piece.empty()) {
+                    marker_tail += special_piece;
+                    if (marker_tail.size() > max_tail_len) {
+                        marker_tail.erase(0, marker_tail.size() - max_tail_len);
+                    }
+                    if (marker_tail.find(cfg.thinking_stop_marker) != std::string::npos) {
+                        found_stop_marker = true;
+                        break;
+                    }
+                }
+
+                const std::string visible_piece = token_to_piece_str(vocab, token, /*special=*/false, piece_buf);
+                if (!visible_piece.empty()) {
+                    thinking_pending_utf8 += visible_piece;
+                    const std::string complete = drain_valid_utf8(thinking_pending_utf8);
+                    if (!complete.empty()) {
+                        notify_stage(cb_ctx, kStageThinking, 0.0f, step + 1, complete);
+                    }
+                }
+            }
+
+            llama_sampler_free(sampler);
+            sampler = nullptr;
+
+            // If thinking ended before emitting the closing marker (e.g. token budget hit),
+            // inject the closing marker so the model transitions cleanly into constrained JSON.
+            if (!found_stop_marker && !stop_tokens.empty()) {
+                for (size_t i = 0; i < stop_tokens.size(); ++i) {
+                    if (g_cancel_requested.load(std::memory_order_relaxed)) {
+                        cleanup();
+                        result.error_message = "Inference cancelled by user.";
+                        return result;
+                    }
+                    if (static_cast<uint32_t>(n_past) >= safe_ctx - 1) {
+                        break;
+                    }
+                    const bool want_logits = (i + 1 == stop_tokens.size());
+                    const int32_t dec_res = decode_single_token(stop_tokens[i], want_logits);
+                    if (dec_res != 0) {
+                        cleanup();
+                        result.error_message = append_native_log_detail(
+                            "Failed to evaluate thinking stop marker (code " + std::to_string(dec_res) + ")"
+                        );
+                        return result;
+                    }
+                }
+            }
+        }
+
+        // 6. Build GBNF-constrained sampler chain and generate recipe JSON
+        sampler = build_sampler_chain(vocab, cfg, /*include_grammar=*/true);
+
         std::string generated_utf8;
         std::string pending_utf8;
         const int32_t token_limit = std::max<int32_t>(1, cfg.max_tokens);
-        std::vector<char> piece_buf(256);
 
         notify_stage(cb_ctx, kStageGenerating, 0.0f, 0, "");
 
@@ -785,14 +989,9 @@ ExtractionAttemptResult run_extraction_attempt(
                 break;
             }
 
-            int32_t piece_len = llama_token_to_piece(vocab, token, piece_buf.data(), static_cast<int32_t>(piece_buf.size()), 0, false);
-            if (piece_len < 0) {
-                piece_buf.resize(static_cast<size_t>(-piece_len) + 1);
-                piece_len = llama_token_to_piece(vocab, token, piece_buf.data(), static_cast<int32_t>(piece_buf.size()), 0, false);
-            }
-
-            if (piece_len > 0) {
-                pending_utf8.append(piece_buf.data(), static_cast<size_t>(piece_len));
+            const std::string visible_piece = token_to_piece_str(vocab, token, /*special=*/false, piece_buf);
+            if (!visible_piece.empty()) {
+                pending_utf8 += visible_piece;
                 const std::string complete = drain_valid_utf8(pending_utf8);
                 if (!complete.empty()) {
                     generated_utf8 += complete;
@@ -801,28 +1000,19 @@ ExtractionAttemptResult run_extraction_attempt(
                 }
             }
 
-            llama_batch_ext_clear(gen_batch);
-            const int32_t batch_idx = llama_batch_ext_add_token(gen_batch, 0, token);
-            if (batch_idx < 0 ||
-                !llama_batch_ext_set_pos(gen_batch, batch_idx, &n_past) ||
-                !llama_batch_ext_set_output_logits(gen_batch, batch_idx, true)) {
-                cleanup();
-                result.error_message = "Failed to populate llama_batch_ext.";
-                return result;
-            }
-
-            const int32_t dec_res = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, gen_batch);
+            const int32_t dec_res = decode_single_token(token, /*request_logits=*/true);
             if (dec_res != 0) {
                 cleanup();
                 if (g_cancel_requested.load(std::memory_order_relaxed)) {
                     result.error_message = "Inference cancelled during generation.";
+                } else if (dec_res == -1000) {
+                    result.error_message = "Failed to populate llama_batch_ext.";
                 } else {
                     result.can_fallback_to_cpu = use_gpu && !emitted_any_token;
                     result.error_message = append_native_log_detail("llama_process decode failed with code " + std::to_string(dec_res));
                 }
                 return result;
             }
-            n_past += 1;
         }
 
         cleanup();
@@ -926,6 +1116,8 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
     jfloat min_p,
     jfloat repeat_penalty,
     jint max_tokens,
+    jstring j_thinking_stop_marker,
+    jint max_thinking_tokens,
     jobject j_callback
 ) {
     g_cancel_requested.store(false, std::memory_order_relaxed);
@@ -960,6 +1152,8 @@ Java_de_lukasneugebauer_nextcloudcookbook_recipescan_data_jni_LlamaMtmdBridge_na
     cfg.min_p = static_cast<float>(min_p);
     cfg.repeat_penalty = static_cast<float>(repeat_penalty);
     cfg.max_tokens = static_cast<int32_t>(max_tokens);
+    cfg.thinking_stop_marker = jstring_to_utf8(env, j_thinking_stop_marker);
+    cfg.max_thinking_tokens = static_cast<int32_t>(max_thinking_tokens);
 
     CallbackContext cb_ctx;
     cb_ctx.env = env;

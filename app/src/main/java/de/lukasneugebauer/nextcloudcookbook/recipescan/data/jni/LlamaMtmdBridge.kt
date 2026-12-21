@@ -15,6 +15,7 @@ object LlamaMtmdBridge {
     const val STAGE_LOADING_MODEL = 1
     const val STAGE_ENCODING_IMAGE = 2
     const val STAGE_GENERATING = 3
+    const val STAGE_THINKING = 4
 
     @Volatile
     private var nativeLibraryDir: String? = null
@@ -79,6 +80,8 @@ object LlamaMtmdBridge {
         minP: Float,
         repeatPenalty: Float,
         maxTokens: Int,
+        thinkingStopMarker: String = "",
+        maxThinkingTokens: Int = 0,
         callback: ProgressCallback,
     ): String {
         check(libraryLoaded) {
@@ -106,6 +109,8 @@ object LlamaMtmdBridge {
                 minP = minP,
                 repeatPenalty = repeatPenalty,
                 maxTokens = maxTokens,
+                thinkingStopMarker = thinkingStopMarker,
+                maxThinkingTokens = maxThinkingTokens,
                 callback = callback,
             )
         } finally {
@@ -191,6 +196,8 @@ object LlamaMtmdBridge {
         minP: Float,
         repeatPenalty: Float,
         maxTokens: Int,
+        thinkingStopMarker: String,
+        maxThinkingTokens: Int,
         callback: ProgressCallback,
     ): String
 

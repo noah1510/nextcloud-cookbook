@@ -99,6 +99,28 @@ class OpenAiCompatibleConfigTest {
     }
 
     @Test
+    fun `parses optional reasoning effort capabilities from model list responses`() {
+        val response =
+            """
+            {
+              "object": "list",
+              "data": [
+                {"id": "openai/o4-mini", "supported_parameters": ["temperature", "reasoning"]},
+                {"id": "openai/gpt-4o-mini", "supported_parameters": ["temperature", "max_tokens"]},
+                {"id": "openrouter/free", "supported_parameters": ["temperature"]},
+                {"id": "plain-openai-model"}
+              ]
+            }
+            """.trimIndent()
+
+        val infos = OpenAiCompatibleVlmClient.parseModelInfos(response).associateBy { it.id }
+        assertEquals(true, infos["openai/o4-mini"]?.supportsReasoningEffort)
+        assertEquals(false, infos["openai/gpt-4o-mini"]?.supportsReasoningEffort)
+        assertEquals(null, infos["openrouter/free"]?.supportsReasoningEffort)
+        assertEquals(null, infos["plain-openai-model"]?.supportsReasoningEffort)
+    }
+
+    @Test
     fun `parses responses api output text parts and top level output_text`() {
         val outputArrayResponse =
             """
@@ -234,6 +256,7 @@ class OpenAiCompatibleConfigTest {
         assertFalse(root.has("max_tokens"))
         assertFalse(root.has("max_completion_tokens"))
         assertFalse(root.get("stream").asBoolean)
+        assertEquals("none", root.getAsJsonObject("reasoning").get("effort").asString)
 
         val textFormat = root.getAsJsonObject("text").getAsJsonObject("format")
         assertEquals("json_schema", textFormat.get("type").asString)
@@ -326,6 +349,66 @@ class OpenAiCompatibleConfigTest {
         assertTrue(userText.contains("Backen, Hauptgerichte"))
         assertTrue(categoryDescription.contains("Backen, Hauptgerichte"))
     }
+
+    @Test
+    fun `serializes configured reasoning effort and retries without reasoning on HTTP 400`() =
+        runTest {
+            val capturedPayloads = mutableListOf<String>()
+            var attempt = 0
+            val fakeClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        val request = chain.request()
+                        val buffer = Buffer()
+                        request.body?.writeTo(buffer)
+                        capturedPayloads += buffer.readUtf8()
+                        attempt++
+                        if (attempt == 1) {
+                            Response
+                                .Builder()
+                                .request(request)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(400)
+                                .message("Bad Request")
+                                .body(
+                                    """{"error":{"message":"Unsupported parameter: reasoning.effort is not supported by this model"}}"""
+                                        .toResponseBody("application/json".toMediaType()),
+                                ).build()
+                        } else {
+                            Response
+                                .Builder()
+                                .request(request)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(
+                                    """{"object":"response","output_text":"{\"name\":\"Soup\"}"}"""
+                                        .toResponseBody("application/json".toMediaType()),
+                                ).build()
+                        }
+                    }.build()
+
+            val client = OpenAiCompatibleVlmClient(fakeClient) { }
+            val config =
+                OpenAiCompatibleConfig(
+                    baseUrl = "https://api.openai.com/v1",
+                    apiKey = "sk-test",
+                    modelId = "gpt-5",
+                    thinkingEnabled = true,
+                    thinkingEffort = VlmThinkingEffort.HIGH,
+                )
+
+            val result = client.extractRecipeJson(config, "QUJD")
+            assertEquals("{\"name\":\"Soup\"}", result)
+            assertEquals(2, capturedPayloads.size)
+
+            val firstPayload = JsonParser.parseString(capturedPayloads[0]).asJsonObject
+            assertEquals("high", firstPayload.getAsJsonObject("reasoning").get("effort").asString)
+
+            val retryPayload = JsonParser.parseString(capturedPayloads[1]).asJsonObject
+            assertFalse(retryPayload.has("reasoning"))
+        }
 
     @Test
     fun `builds simpler text formats when an endpoint rejects structured output`() {

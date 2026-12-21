@@ -63,13 +63,12 @@ object RecipeJsonGrammar {
                 "written strictly in the recipe's language. Never include ingredients, dough, or food items. " +
                 "Use [] if no kitchen tools are mentioned.",
             "keywords" to
-                "0 to 5 short high-level recipe tags written strictly in the exact language of the recipe " +
-                "(never in English unless the recipe itself is in English), describing dish type, occasion, " +
-                "cuisine, or diet. Never list individual ingredients here. Use [] if none clearly apply.",
+                "0 to 5 short general recipe tags written strictly in the exact language of the recipe " +
+                "(never in English unless the recipe itself is in English), describing the kind of dish or " +
+                "preparation method. Do not list individual ingredients here. Use [] if none clearly apply.",
             "category" to
-                "Single short dish category written strictly in the exact language of the recipe matching " +
-                "what the finished dish actually is (based on the dish title, instructions, and keywords — " +
-                "never on a single liquid ingredient); use \"\" if unclear.",
+                "One short broad dish category written strictly in the exact language of the recipe for the " +
+                "finished dish itself, or \"\" if unclear.",
         )
 
     private val FIELD_TYPES: Map<String, String> =
@@ -101,12 +100,10 @@ object RecipeJsonGrammar {
         if (fieldName == "category") {
             val sanitized = sanitizeExistingCategories(existingCategories)
             if (sanitized.isNotEmpty()) {
-                return "Single short dish category written strictly in the exact language of the recipe " +
-                    "matching what the finished dish actually is (based on the dish title, instructions, " +
-                    "and keywords — never on a single liquid ingredient). Reuse one of these existing " +
-                    "categories ONLY if it genuinely matches this dish: ${sanitized.joinToString(", ")}. " +
-                    "Never pick an unrelated category from that list; if none fits, write a fitting short " +
-                    "category in the recipe's language or \"\"."
+                return "One short broad dish category written strictly in the exact language of the recipe " +
+                    "for the finished dish itself, or \"\" if unclear. Existing cookbook categories for " +
+                    "reference: ${sanitized.joinToString(", ")} — only reuse one if it genuinely matches " +
+                    "the finished dish."
             }
         }
         return requireNotNull(BASE_FIELD_DESCRIPTIONS[fieldName]) { "Unknown recipe field: $fieldName" }

@@ -40,6 +40,12 @@ class CropRectAndVlmCatalogUnitTest {
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById("unknown-id"))
         assertEquals(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0, VlmModelCatalog.findById("lfm2.5-vl-1.6b-q4_0"))
         assertTrue("lfm2.5-vl-1.6b-q4_0" in VlmModelCatalog.retiredModelIds)
+        assertTrue(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.supportsThinking)
+        assertFalse(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.supportsThinkingEffort)
+        assertEquals("<think>", VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.enableThinkingPrefix)
+        assertEquals("<think></think>", VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.disableThinkingPrefix)
+        assertEquals("</think>", VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.thinkingStopMarker)
+        assertTrue(VlmModelCatalog.LFM3_VL_2B_QAD_Q4_0.maxThinkingTokens > 0)
 
         val sha256Regex = Regex("^[0-9a-f]{64}$")
         VlmModelCatalog.allModels.forEach { spec ->
@@ -123,14 +129,16 @@ class CropRectAndVlmCatalogUnitTest {
         assertTrue(RecipeJsonGrammar.SYSTEM_PROMPT.contains("never translate into English"))
         assertTrue(defaultPrompt.contains("Never copy or repeat preparation instructions"))
         assertTrue(defaultPrompt.contains("Never include ingredients, dough, or food items"))
-        assertTrue(defaultPrompt.contains("Never list individual ingredients here"))
+        assertTrue(defaultPrompt.contains("Do not list individual ingredients here"))
         assertTrue(defaultPrompt.contains("never in English unless the recipe itself is in English"))
         assertFalse(defaultPrompt.contains("cookies, Christmas"))
         assertFalse(defaultPrompt.contains("salad, drink"))
+        assertFalse(defaultPrompt.contains("liquid ingredient"))
+        assertFalse(defaultPrompt.contains("occasion"))
 
         val withCategories =
             RecipeJsonGrammar.buildUserPrompt(listOf("  Backen ", "Suppen", "Backen", ""))
         assertTrue(withCategories.contains("Backen, Suppen"))
-        assertTrue(withCategories.contains("Never pick an unrelated category"))
+        assertTrue(withCategories.contains("only reuse one if it genuinely matches"))
     }
 }

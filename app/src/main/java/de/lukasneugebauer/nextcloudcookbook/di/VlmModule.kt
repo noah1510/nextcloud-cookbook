@@ -8,6 +8,8 @@ import dagger.hilt.components.SingletonComponent
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.RoutingVlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.VlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeParser
+import de.lukasneugebauer.nextcloudcookbook.recipescan.service.AndroidRecipeScanServiceController
+import de.lukasneugebauer.nextcloudcookbook.recipescan.service.RecipeScanServiceController
 import javax.inject.Singleton
 
 @Module
@@ -16,6 +18,10 @@ abstract class VlmBindingsModule {
     @Binds
     @Singleton
     abstract fun bindVlmRecipeExtractor(impl: RoutingVlmRecipeExtractor): VlmRecipeExtractor
+
+    @Binds
+    @Singleton
+    abstract fun bindRecipeScanServiceController(impl: AndroidRecipeScanServiceController): RecipeScanServiceController
 }
 
 @Module

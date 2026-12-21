@@ -18,6 +18,8 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigura
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -34,6 +36,7 @@ import javax.inject.Inject
 data class VlmModelSettingsUiState(
     val models: List<VlmModelSpec> = VlmModelCatalog.allModels,
     val selectedModelId: String = VlmModelCatalog.DEFAULT_MODEL_ID,
+    val localThinkingConfig: VlmThinkingConfig = VlmThinkingConfig(),
     val modelStates: Map<String, VlmModelDownloadState> = emptyMap(),
     val deviceCapability: DeviceCapabilityInfo? = null,
     val useOpenAiCompatible: Boolean = false,
@@ -41,17 +44,24 @@ data class VlmModelSettingsUiState(
     val openAiBaseUrlDraft: String = "",
     val openAiApiKeyDraft: String = "",
     val openAiModelIdDraft: String = "",
+    val openAiThinkingEnabledDraft: Boolean = false,
+    val openAiThinkingEffortDraft: VlmThinkingEffort = VlmThinkingEffort.MEDIUM,
     val availableOpenAiModels: List<String> = emptyList(),
+    val openAiModelCapabilities: Map<String, Boolean?> = emptyMap(),
     val isLoadingOpenAiModels: Boolean = false,
     val openAiModelsError: UiText? = null,
     val openAiSaveError: UiText? = null,
     val openAiStatusMessage: UiText? = null,
     val openAiTest: VlmConfigurationTestState = VlmConfigurationTestState(),
     val localTest: VlmConfigurationTestState = VlmConfigurationTestState(),
-)
+) {
+    val selectedOpenAiModelSupportsThinking: Boolean
+        get() = openAiModelCapabilities[openAiModelIdDraft.trim()] != false
+}
 
 private data class VlmModelSettingsSnapshot(
     val selectedModelId: String,
+    val localThinkingConfig: VlmThinkingConfig,
     val modelStates: Map<String, VlmModelDownloadState>,
     val useOpenAiCompatible: Boolean,
     val openAiConfig: OpenAiCompatibleConfig,
@@ -86,17 +96,21 @@ class VlmModelSettingsViewModel
                         openAiBaseUrlDraft = config.baseUrl,
                         openAiApiKeyDraft = config.apiKey,
                         openAiModelIdDraft = config.modelId,
+                        openAiThinkingEnabledDraft = config.thinkingEnabled,
+                        openAiThinkingEffortDraft = config.thinkingEffort,
                     )
                 }
             }
             combine(
                 modelRepository.selectedModelIdFlow,
+                modelRepository.localThinkingConfigFlow,
                 modelRepository.modelStates,
                 modelRepository.useOpenAiCompatibleFlow,
                 modelRepository.openAiConfigFlow,
-            ) { selectedModelId, modelStates, useOpenAiCompatible, openAiConfig ->
+            ) { selectedModelId, localThinkingConfig, modelStates, useOpenAiCompatible, openAiConfig ->
                 VlmModelSettingsSnapshot(
                     selectedModelId = selectedModelId,
+                    localThinkingConfig = localThinkingConfig,
                     modelStates = modelStates,
                     useOpenAiCompatible = useOpenAiCompatible,
                     openAiConfig = openAiConfig,
@@ -106,6 +120,7 @@ class VlmModelSettingsViewModel
                     current.copy(
                         models = VlmModelCatalog.allModels,
                         selectedModelId = snapshot.selectedModelId,
+                        localThinkingConfig = snapshot.localThinkingConfig,
                         modelStates = snapshot.modelStates,
                         deviceCapability = modelRepository.getDeviceCapabilityInfo(),
                         useOpenAiCompatible = snapshot.useOpenAiCompatible,
@@ -126,6 +141,18 @@ class VlmModelSettingsViewModel
         fun selectModel(modelId: String) {
             viewModelScope.launch {
                 modelRepository.selectModel(modelId)
+            }
+        }
+
+        fun setLocalThinkingEnabled(enabled: Boolean) {
+            viewModelScope.launch {
+                modelRepository.setLocalThinkingEnabled(enabled)
+            }
+        }
+
+        fun setLocalThinkingEffort(effort: VlmThinkingEffort) {
+            viewModelScope.launch {
+                modelRepository.setLocalThinkingEffort(effort)
             }
         }
 
@@ -182,6 +209,26 @@ class VlmModelSettingsViewModel
             }
         }
 
+        fun onOpenAiThinkingEnabledChange(enabled: Boolean) {
+            _uiState.update {
+                it.copy(
+                    openAiThinkingEnabledDraft = enabled,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                )
+            }
+        }
+
+        fun onOpenAiThinkingEffortChange(effort: VlmThinkingEffort) {
+            _uiState.update {
+                it.copy(
+                    openAiThinkingEffortDraft = effort,
+                    openAiSaveError = null,
+                    openAiStatusMessage = null,
+                )
+            }
+        }
+
         fun loadOpenAiModels() {
             val state = _uiState.value
             if (state.isLoadingOpenAiModels) return
@@ -196,6 +243,7 @@ class VlmModelSettingsViewModel
                     it.copy(
                         openAiModelsError = UiText.StringResource(R.string.vlm_settings_openai_invalid_url),
                         availableOpenAiModels = emptyList(),
+                        openAiModelCapabilities = emptyMap(),
                     )
                 }
                 return
@@ -209,12 +257,15 @@ class VlmModelSettingsViewModel
             }
             viewModelScope.launch {
                 openAiClient
-                    .listModels(config)
-                    .onSuccess { models ->
+                    .listModelsWithCapabilities(config)
+                    .onSuccess { modelInfos ->
+                        val models = modelInfos.map { it.id }
+                        val capabilities = modelInfos.associate { it.id to it.supportsReasoningEffort }
                         _uiState.update { current ->
                             current.copy(
                                 isLoadingOpenAiModels = false,
                                 availableOpenAiModels = models,
+                                openAiModelCapabilities = capabilities,
                                 openAiModelsError =
                                     if (models.isEmpty()) {
                                         UiText.StringResource(R.string.vlm_settings_openai_no_models)
@@ -228,6 +279,7 @@ class VlmModelSettingsViewModel
                             current.copy(
                                 isLoadingOpenAiModels = false,
                                 availableOpenAiModels = emptyList(),
+                                openAiModelCapabilities = emptyMap(),
                                 openAiModelsError =
                                     (error.message ?: "Could not load models from the endpoint.").asUiText(),
                             )
@@ -241,11 +293,15 @@ class VlmModelSettingsViewModel
             val baseUrl = state.openAiBaseUrlDraft.trim()
             val apiKey = state.openAiApiKeyDraft.trim()
             val modelId = state.openAiModelIdDraft.trim()
+            val thinkingEnabled = state.selectedOpenAiModelSupportsThinking && state.openAiThinkingEnabledDraft
+            val thinkingEffort = state.openAiThinkingEffortDraft
             val config =
                 OpenAiCompatibleConfig(
                     baseUrl = baseUrl,
                     apiKey = apiKey,
                     modelId = modelId,
+                    thinkingEnabled = thinkingEnabled,
+                    thinkingEffort = thinkingEffort,
                 )
             val validationError =
                 when {
@@ -268,6 +324,8 @@ class VlmModelSettingsViewModel
                     baseUrl = baseUrl,
                     apiKey = apiKey,
                     modelId = modelId,
+                    thinkingEnabled = thinkingEnabled,
+                    thinkingEffort = thinkingEffort,
                 )
                 modelRepository.activateOpenAiCompatible()
                 _uiState.update {
@@ -295,6 +353,8 @@ class VlmModelSettingsViewModel
                     openAiBaseUrlDraft = saved.baseUrl,
                     openAiApiKeyDraft = saved.apiKey,
                     openAiModelIdDraft = saved.modelId,
+                    openAiThinkingEnabledDraft = saved.thinkingEnabled,
+                    openAiThinkingEffortDraft = saved.thinkingEffort,
                     openAiSaveError = null,
                     openAiStatusMessage = null,
                 )
@@ -312,6 +372,8 @@ class VlmModelSettingsViewModel
                     baseUrl = state.openAiBaseUrlDraft,
                     apiKey = state.openAiApiKeyDraft,
                     modelId = state.openAiModelIdDraft,
+                    thinkingEnabled = state.selectedOpenAiModelSupportsThinking && state.openAiThinkingEnabledDraft,
+                    thinkingEffort = state.openAiThinkingEffortDraft,
                 )
             _uiState.update {
                 it.copy(

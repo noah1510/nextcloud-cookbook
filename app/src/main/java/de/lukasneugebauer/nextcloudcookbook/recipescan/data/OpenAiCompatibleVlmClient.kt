@@ -44,6 +44,17 @@ class OpenAiCompatibleApiException(
     }
 }
 
+/**
+ * Model metadata returned by `GET {baseUrl}/models`.
+ * [supportsReasoningEffort] is `true` or `false` when the server advertises per-model
+ * `supported_parameters` (e.g. OpenRouter), or `null` when the endpoint does not expose
+ * parameter capabilities (e.g. standard OpenAI `/v1/models`).
+ */
+data class OpenAiModelInfo(
+    val id: String,
+    val supportsReasoningEffort: Boolean? = null,
+)
+
 /** How strictly a Responses API request constrains the model to structured JSON output. */
 internal enum class ResponseFormat {
     JSON_SCHEMA,
@@ -91,6 +102,9 @@ class OpenAiCompatibleVlmClient
         private var activeCall: Call? = null
 
         suspend fun listModels(config: OpenAiCompatibleConfig): Result<List<String>> =
+            listModelsWithCapabilities(config).map { models -> models.map { it.id } }
+
+        suspend fun listModelsWithCapabilities(config: OpenAiCompatibleConfig): Result<List<OpenAiModelInfo>> =
             try {
                 if (!config.isValidBaseUrl) {
                     throw OpenAiCompatibleApiException("Enter a valid http(s) endpoint URL.")
@@ -111,7 +125,7 @@ class OpenAiCompatibleVlmClient
                         Timber.w("OpenAI-compatible GET %s failed: %s", config.modelsEndpoint, exception.message)
                         throw exception
                     }
-                    Result.success(parseModelIds(body))
+                    Result.success(parseModelInfos(body))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -131,11 +145,13 @@ class OpenAiCompatibleVlmClient
             return executeResponseRequest(
                 config = config,
                 useStructuredOutput = true,
-            ) { includeTemperature, responseFormat ->
+                initialIncludeReasoning = true,
+            ) { includeTemperature, includeReasoning, responseFormat ->
                 buildResponsesRequestJson(
                     config = config,
                     imageBase64 = imageBase64,
                     includeTemperature = includeTemperature,
+                    includeReasoning = includeReasoning,
                     responseFormat = responseFormat,
                     existingCategories = existingCategories,
                 )
@@ -158,8 +174,9 @@ class OpenAiCompatibleVlmClient
                     executeResponseRequest(
                         config = config,
                         initialIncludeTemperature = false,
+                        initialIncludeReasoning = false,
                         allowEmptyContent = true,
-                    ) { includeTemperature, _ ->
+                    ) { includeTemperature, _, _ ->
                         buildTextResponsesRequestJson(
                             config = config,
                             maxOutputTokens = maxTokens,
@@ -189,11 +206,13 @@ class OpenAiCompatibleVlmClient
                     executeResponseRequest(
                         config = config,
                         useStructuredOutput = true,
-                    ) { includeTemperature, responseFormat ->
+                        initialIncludeReasoning = true,
+                    ) { includeTemperature, includeReasoning, responseFormat ->
                         buildResponsesRequestJson(
                             config = config,
                             imageBase64 = imageBase64,
                             includeTemperature = includeTemperature,
+                            includeReasoning = includeReasoning,
                             responseFormat = responseFormat,
                         )
                     }
@@ -212,19 +231,22 @@ class OpenAiCompatibleVlmClient
         private suspend fun executeResponseRequest(
             config: OpenAiCompatibleConfig,
             initialIncludeTemperature: Boolean = true,
+            initialIncludeReasoning: Boolean = false,
             allowEmptyContent: Boolean = false,
             useStructuredOutput: Boolean = false,
             buildPayload: (
                 includeTemperature: Boolean,
+                includeReasoning: Boolean,
                 responseFormat: ResponseFormat,
             ) -> String,
         ): String {
             var includeTemperature = initialIncludeTemperature
+            var includeReasoning = initialIncludeReasoning
             var responseFormat = if (useStructuredOutput) ResponseFormat.JSON_SCHEMA else ResponseFormat.NONE
             var badRequestRetryCount = 0
             var transientRetryCount = 0
             while (true) {
-                val payload = buildPayload(includeTemperature, responseFormat)
+                val payload = buildPayload(includeTemperature, includeReasoning, responseFormat)
                 val request =
                     Request
                         .Builder()
@@ -249,6 +271,13 @@ class OpenAiCompatibleVlmClient
                     val lowerError = body.lowercase()
                     if (includeTemperature && lowerError.contains("temperature")) {
                         includeTemperature = false
+                        adjustedPayload = true
+                    }
+                    if (!adjustedPayload &&
+                        includeReasoning &&
+                        (lowerError.contains("reasoning") || lowerError.contains("effort"))
+                    ) {
+                        includeReasoning = false
                         adjustedPayload = true
                     }
                     if (!adjustedPayload) {
@@ -358,7 +387,7 @@ class OpenAiCompatibleVlmClient
             private const val REMOTE_READ_TIMEOUT_SECONDS = 180L
             private const val DEFAULT_TEMPERATURE = 0.1
             private const val MAX_ERROR_BODY_CHARS = 300
-            private const val MAX_RESPONSE_REQUEST_RETRIES = 4
+            private const val MAX_RESPONSE_REQUEST_RETRIES = 5
             private const val MAX_TRANSIENT_SERVER_RETRIES = 2
             private const val INITIAL_TRANSIENT_RETRY_DELAY_MS = 1_000L
             private const val MAX_RETRY_AFTER_MS = 5_000L
@@ -405,6 +434,7 @@ class OpenAiCompatibleVlmClient
                 config: OpenAiCompatibleConfig,
                 imageBase64: String,
                 includeTemperature: Boolean = true,
+                includeReasoning: Boolean = true,
                 responseFormat: ResponseFormat = ResponseFormat.JSON_SCHEMA,
                 existingCategories: List<String> = emptyList(),
             ): String {
@@ -436,6 +466,10 @@ class OpenAiCompatibleVlmClient
                         addProperty("instructions", RecipeJsonGrammar.SYSTEM_PROMPT)
                         if (includeTemperature) {
                             addProperty("temperature", DEFAULT_TEMPERATURE)
+                        }
+                        if (includeReasoning) {
+                            val effort = if (config.thinkingEnabled) config.thinkingEffort.apiValue else "none"
+                            add("reasoning", JsonObject().apply { addProperty("effort", effort) })
                         }
                         addProperty("stream", false)
                         buildTextConfig(responseFormat, existingCategories)?.let { add("text", it) }
@@ -476,7 +510,9 @@ class OpenAiCompatibleVlmClient
                     }.toString()
             }
 
-            internal fun parseModelIds(body: String): List<String> {
+            internal fun parseModelIds(body: String): List<String> = parseModelInfos(body).map { it.id }
+
+            internal fun parseModelInfos(body: String): List<OpenAiModelInfo> {
                 val parsed =
                     try {
                         JsonParser.parseString(body)
@@ -510,29 +546,68 @@ class OpenAiCompatibleVlmClient
                         isProtocolError = true,
                     )
 
-                val ids = array.mapNotNull { element -> parseModelId(element) }.distinct().sorted()
-                if (array.size() > 0 && ids.isEmpty()) {
+                val infosById = linkedMapOf<String, OpenAiModelInfo>()
+                array.forEach { element ->
+                    val info = parseModelInfo(element) ?: return@forEach
+                    val existing = infosById[info.id]
+                    if (existing == null || (existing.supportsReasoningEffort == null && info.supportsReasoningEffort != null)) {
+                        infosById[info.id] = info
+                    }
+                }
+                if (array.size() > 0 && infosById.isEmpty()) {
                     throw OpenAiCompatibleApiException(
                         message = "Endpoint model list contained no model IDs.",
                         isProtocolError = true,
                     )
                 }
-                return ids
+                return infosById.values.sortedBy { it.id }
             }
 
-            private fun parseModelId(element: JsonElement?): String? {
+            private fun parseModelInfo(element: JsonElement?): OpenAiModelInfo? {
                 if (element == null || element.isJsonNull) return null
                 if (element.isJsonPrimitive) {
-                    return element.asString.takeIf { it.isNotBlank() }
+                    val id = element.asString.takeIf { it.isNotBlank() } ?: return null
+                    return OpenAiModelInfo(id = id)
                 }
                 if (element.isJsonObject) {
                     val obj = element.asJsonObject
-                    val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString
-                    if (!id.isNullOrBlank()) return id
-                    val name = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString
-                    if (!name.isNullOrBlank()) return name
+                    val id =
+                        obj
+                            .get("id")
+                            ?.takeIf { it.isJsonPrimitive }
+                            ?.asString
+                            ?.takeIf { it.isNotBlank() }
+                            ?: obj
+                                .get("name")
+                                ?.takeIf { it.isJsonPrimitive }
+                                ?.asString
+                                ?.takeIf { it.isNotBlank() }
+                            ?: return null
+                    val supportsReasoningEffort = parseSupportsReasoningEffort(obj, id)
+                    return OpenAiModelInfo(id = id, supportsReasoningEffort = supportsReasoningEffort)
                 }
                 return null
+            }
+
+            private fun parseSupportsReasoningEffort(
+                obj: JsonObject,
+                modelId: String,
+            ): Boolean? {
+                val supportedParams = obj.get("supported_parameters")
+                if (supportedParams == null || !supportedParams.isJsonArray) return null
+                val params =
+                    supportedParams.asJsonArray
+                        .mapNotNull { it?.takeIf { el -> el.isJsonPrimitive }?.asString?.lowercase() }
+                        .toSet()
+                if (params.isEmpty()) return null
+                if ("reasoning" in params || "reasoning_effort" in params) {
+                    return true
+                }
+                val lowerId = modelId.lowercase()
+                if (lowerId.endsWith("/free") || lowerId.endsWith("/auto")) {
+                    return null
+                }
+                return false
             }
 
             internal fun parseResponsesContent(

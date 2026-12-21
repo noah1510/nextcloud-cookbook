@@ -33,6 +33,7 @@ class RoutingVlmRecipeExtractor
                         cropRect = cropRect,
                         rotationDegrees = rotationDegrees,
                         modelSpec = selection.spec,
+                        thinkingConfig = selection.thinkingConfig,
                         existingCategories = existingCategories,
                         onProgress = onProgress,
                     )

@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,6 +43,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -79,6 +81,8 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmConfigura
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingEffort
 
 @Destination<MainGraph>
 @Composable
@@ -132,6 +136,8 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
                 onModelIdChange = viewModel::onOpenAiModelIdChange,
                 onLoadModelsClick = viewModel::loadOpenAiModels,
                 onSelectModel = viewModel::selectOpenAiModel,
+                onThinkingEnabledChange = viewModel::onOpenAiThinkingEnabledChange,
+                onThinkingEffortChange = viewModel::onOpenAiThinkingEffortChange,
                 onSaveAndUseClick = viewModel::saveAndUseOpenAi,
                 onUseSavedClick = viewModel::useSavedOpenAi,
                 onTestEndpointClick = viewModel::testOpenAiEndpoint,
@@ -145,7 +151,10 @@ fun AnimatedVisibilityScope.VlmModelSettingsScreen(
 
             LocalModelTestCard(
                 selectedModel = VlmModelCatalog.findById(uiState.selectedModelId),
+                thinkingConfig = uiState.localThinkingConfig,
                 testState = uiState.localTest,
+                onThinkingEnabledChange = viewModel::setLocalThinkingEnabled,
+                onThinkingEffortChange = viewModel::setLocalThinkingEffort,
                 onTestClick = viewModel::testSelectedLocalModel,
                 onCancelTestClick = viewModel::cancelLocalModelTest,
             )
@@ -176,6 +185,8 @@ internal fun OpenAiCompatibleSettingsCard(
     onModelIdChange: (String) -> Unit,
     onLoadModelsClick: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onThinkingEnabledChange: (Boolean) -> Unit,
+    onThinkingEffortChange: (VlmThinkingEffort) -> Unit,
     onSaveAndUseClick: () -> Unit,
     onUseSavedClick: () -> Unit,
     onTestEndpointClick: () -> Unit,
@@ -340,6 +351,17 @@ internal fun OpenAiCompatibleSettingsCard(
                 )
             }
 
+            if (uiState.selectedOpenAiModelSupportsThinking) {
+                ThinkingSettingsSection(
+                    thinkingEnabled = uiState.openAiThinkingEnabledDraft,
+                    thinkingEffort = uiState.openAiThinkingEffortDraft,
+                    supportedEfforts = VlmThinkingEffort.entries,
+                    descriptionRes = R.string.vlm_settings_thinking_openai_description,
+                    onThinkingEnabledChange = onThinkingEnabledChange,
+                    onThinkingEffortChange = onThinkingEffortChange,
+                )
+            }
+
             if (uiState.savedOpenAiConfig.isConfigured) {
                 Text(
                     text =
@@ -430,7 +452,10 @@ internal fun OpenAiCompatibleSettingsCard(
 @Composable
 internal fun LocalModelTestCard(
     selectedModel: VlmModelSpec,
+    thinkingConfig: VlmThinkingConfig,
     testState: VlmConfigurationTestState,
+    onThinkingEnabledChange: (Boolean) -> Unit,
+    onThinkingEffortChange: (VlmThinkingEffort) -> Unit,
     onTestClick: () -> Unit,
     onCancelTestClick: () -> Unit,
 ) {
@@ -451,6 +476,16 @@ internal fun LocalModelTestCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (selectedModel.supportsThinking) {
+                ThinkingSettingsSection(
+                    thinkingEnabled = thinkingConfig.enabled,
+                    thinkingEffort = thinkingConfig.effort,
+                    supportedEfforts = selectedModel.supportedThinkingEfforts,
+                    descriptionRes = R.string.vlm_settings_thinking_local_description,
+                    onThinkingEnabledChange = onThinkingEnabledChange,
+                    onThinkingEffortChange = onThinkingEffortChange,
+                )
+            }
             ConfigurationTestActionButton(
                 testState = testState,
                 startLabelRes = R.string.vlm_test_action_test_local,
@@ -461,6 +496,72 @@ internal fun LocalModelTestCard(
         }
     }
 }
+
+@Composable
+private fun ThinkingSettingsSection(
+    thinkingEnabled: Boolean,
+    thinkingEffort: VlmThinkingEffort,
+    supportedEfforts: List<VlmThinkingEffort>,
+    @StringRes descriptionRes: Int,
+    onThinkingEnabledChange: (Boolean) -> Unit,
+    onThinkingEffortChange: (VlmThinkingEffort) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(id = R.string.vlm_settings_thinking_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = stringResource(id = descriptionRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = thinkingEnabled,
+                onCheckedChange = onThinkingEnabledChange,
+            )
+        }
+
+        if (thinkingEnabled && supportedEfforts.isNotEmpty()) {
+            Text(
+                text = stringResource(id = R.string.vlm_settings_thinking_effort_title),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                supportedEfforts.forEach { effort ->
+                    FilterChip(
+                        selected = thinkingEffort == effort,
+                        onClick = { onThinkingEffortChange(effort) },
+                        label = { Text(text = stringResource(id = thinkingEffortLabelRes(effort))) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@StringRes
+private fun thinkingEffortLabelRes(effort: VlmThinkingEffort): Int =
+    when (effort) {
+        VlmThinkingEffort.LOW -> R.string.vlm_settings_thinking_effort_low
+        VlmThinkingEffort.MEDIUM -> R.string.vlm_settings_thinking_effort_medium
+        VlmThinkingEffort.HIGH -> R.string.vlm_settings_thinking_effort_high
+    }
 
 @Composable
 private fun ConfigurationTestActionButton(

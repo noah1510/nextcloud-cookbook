@@ -27,7 +27,12 @@ data class VlmModelSpec(
     val recommendedMinRamGb: Int,
     val estimatedInferenceRamGb: Float,
     val maxImageDimension: Int,
-    val disableThinkingPrefix: String,
+    val supportsThinking: Boolean = false,
+    val enableThinkingPrefix: String = "",
+    val disableThinkingPrefix: String = "",
+    val thinkingStopMarker: String = "",
+    val maxThinkingTokens: Int = 0,
+    val supportedThinkingEfforts: List<VlmThinkingEffort> = emptyList(),
     val samplingConfig: VlmSamplingConfig,
     val isRecommended: Boolean = false,
 ) {
@@ -36,6 +41,9 @@ data class VlmModelSpec(
 
     val artifacts: List<VlmModelArtifact>
         get() = listOf(modelArtifact, mmprojArtifact)
+
+    val supportsThinkingEffort: Boolean
+        get() = supportsThinking && supportedThinkingEfforts.isNotEmpty()
 }
 
 object VlmModelCatalog {
@@ -65,7 +73,12 @@ object VlmModelCatalog {
             recommendedMinRamGb = 6,
             estimatedInferenceRamGb = 2.6f,
             maxImageDimension = 1024,
+            supportsThinking = true,
+            enableThinkingPrefix = "<think>",
             disableThinkingPrefix = "<think></think>",
+            thinkingStopMarker = "</think>",
+            maxThinkingTokens = 1024,
+            supportedThinkingEfforts = emptyList(),
             samplingConfig =
                 VlmSamplingConfig(
                     temperature = 0.1f,

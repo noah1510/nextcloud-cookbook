@@ -95,9 +95,13 @@ class PreferencesManager
             val ALLOW_SELF_SIGNED_CERTIFICATES = booleanPreferencesKey("allow_self_signed_certificates")
             val IS_SHOW_INGREDIENT_SYNTAX_INDICATOR = booleanPreferencesKey("is_show_ingredient_syntax_indicator")
             val SELECTED_VLM_MODEL_ID = stringPreferencesKey("selected_vlm_model_id")
+            val LOCAL_VLM_THINKING_ENABLED = booleanPreferencesKey("local_vlm_thinking_enabled")
+            val LOCAL_VLM_THINKING_EFFORT = stringPreferencesKey("local_vlm_thinking_effort")
             val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
             val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
             val OPENAI_MODEL_ID = stringPreferencesKey("openai_model_id")
+            val OPENAI_THINKING_ENABLED = booleanPreferencesKey("openai_thinking_enabled")
+            val OPENAI_THINKING_EFFORT = stringPreferencesKey("openai_thinking_effort")
             val USE_OPENAI_COMPATIBLE = booleanPreferencesKey("use_openai_compatible")
         }
 
@@ -128,9 +132,13 @@ class PreferencesManager
                         preferences[PreferencesKeys.ALLOW_SELF_SIGNED_CERTIFICATES] ?: ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
                     val selectedVlmModelId =
                         preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] ?: DEFAULT_VLM_MODEL_ID
+                    val localVlmThinkingEnabled = preferences[PreferencesKeys.LOCAL_VLM_THINKING_ENABLED] ?: false
+                    val localVlmThinkingEffort = preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] ?: "medium"
                     val openAiBaseUrl = preferences[PreferencesKeys.OPENAI_BASE_URL] ?: ""
                     val openAiApiKey = preferences[PreferencesKeys.OPENAI_API_KEY] ?: ""
                     val openAiModelId = preferences[PreferencesKeys.OPENAI_MODEL_ID] ?: ""
+                    val openAiThinkingEnabled = preferences[PreferencesKeys.OPENAI_THINKING_ENABLED] ?: false
+                    val openAiThinkingEffort = preferences[PreferencesKeys.OPENAI_THINKING_EFFORT] ?: "medium"
                     val useOpenAiCompatible = preferences[PreferencesKeys.USE_OPENAI_COMPATIBLE] ?: false
 
                     de.lukasneugebauer.nextcloudcookbook.core.domain.model.Preferences(
@@ -156,9 +164,13 @@ class PreferencesManager
                         allowSelfSignedCertificates = allowSelfSignedCertificates,
                         recipeImageUploadFolder = recipeImageUploadFolder,
                         selectedVlmModelId = selectedVlmModelId,
+                        localVlmThinkingEnabled = localVlmThinkingEnabled,
+                        localVlmThinkingEffort = localVlmThinkingEffort,
                         openAiBaseUrl = openAiBaseUrl,
                         openAiApiKey = openAiApiKey,
                         openAiModelId = openAiModelId,
+                        openAiThinkingEnabled = openAiThinkingEnabled,
+                        openAiThinkingEffort = openAiThinkingEffort,
                         useOpenAiCompatible = useOpenAiCompatible,
                     )
                 }
@@ -205,14 +217,28 @@ class PreferencesManager
                 preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] = modelId
             }
 
+        suspend fun updateLocalVlmThinkingEnabled(enabled: Boolean) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_THINKING_ENABLED] = enabled
+            }
+
+        suspend fun updateLocalVlmThinkingEffort(effort: String) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] = effort
+            }
+
         suspend fun updateOpenAiCompatibleSettings(
             baseUrl: String,
             apiKey: String,
             modelId: String,
+            thinkingEnabled: Boolean,
+            thinkingEffort: String,
         ) = context.dataStore54.edit { preferences ->
             preferences[PreferencesKeys.OPENAI_BASE_URL] = baseUrl
             preferences[PreferencesKeys.OPENAI_API_KEY] = apiKey
             preferences[PreferencesKeys.OPENAI_MODEL_ID] = modelId
+            preferences[PreferencesKeys.OPENAI_THINKING_ENABLED] = thinkingEnabled
+            preferences[PreferencesKeys.OPENAI_THINKING_EFFORT] = thinkingEffort
         }
 
         suspend fun updateUseOpenAiCompatible(useOpenAiCompatible: Boolean) =

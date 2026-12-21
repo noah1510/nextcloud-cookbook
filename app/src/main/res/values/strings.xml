@@ -207,6 +207,16 @@
     <string name="recipe_scan_manage_models">AI settings</string>
     <string name="recipe_scan_active_model">Model: %1$s</string>
     <string name="recipe_scan_active_model_remote">OpenAI-compatible model: %1$s</string>
+    <string name="recipe_scan_notification_channel_name">Recipe analysis</string>
+    <string name="recipe_scan_notification_channel_description">Shows progress while a recipe photo is being analyzed and keeps analysis running in the background.</string>
+    <string name="recipe_scan_result_notification_channel_name">Recipe analysis results</string>
+    <string name="recipe_scan_result_notification_channel_description">Notifies you when a background recipe analysis finishes or fails.</string>
+    <string name="recipe_scan_notification_title">Analyzing recipe</string>
+    <string name="recipe_scan_notification_complete_title">Recipe analysis complete</string>
+    <string name="recipe_scan_notification_complete_body">Tap to review and save the extracted recipe.</string>
+    <string name="recipe_scan_notification_complete_body_named">“%1$s” is ready to review and save.</string>
+    <string name="recipe_scan_notification_failed_title">Recipe analysis failed</string>
+    <string name="recipe_scan_notification_failed_body">Tap to view details or try again.</string>
     <string name="vlm_settings_title">AI recipe scanner</string>
     <string name="vlm_settings_subtitle">Manage on-device models and OpenAI-compatible APIs for photo import</string>
     <string name="vlm_settings_privacy_note">Local on-device models keep photos on your device. An OpenAI-compatible endpoint receives the scanned photo and sends it to the configured server.</string>
@@ -325,4 +335,12 @@
     <string name="vlm_test_local_performance_ok">Estimated recipe scan time: ~%1$.0f s (model load %2$.1f s + image analysis %3$.1f s + extraction %4$.1f s at %5$.1f tokens/s, benchmark generated %6$d tokens).</string>
     <string name="vlm_test_local_performance_failed_detail">The benchmark did not generate any tokens.</string>
     <string name="vlm_test_local_performance_slow_warning">Local inference is slow on this device (~%1$.0f s per recipe). Close background apps, choose a lighter model, or use an OpenAI-compatible endpoint.</string>
+    <string name="recipe_scan_stage_thinking">Thinking… (%1$d tokens)</string>
+    <string name="vlm_settings_thinking_title">Thinking</string>
+    <string name="vlm_settings_thinking_local_description">Allow the on-device model to reason before generating JSON. Improves classification quality, but increases scan time.</string>
+    <string name="vlm_settings_thinking_openai_description">Enable model reasoning via the Responses API when supported by the selected model.</string>
+    <string name="vlm_settings_thinking_effort_title">Thinking effort</string>
+    <string name="vlm_settings_thinking_effort_low">Low</string>
+    <string name="vlm_settings_thinking_effort_medium">Medium</string>
+    <string name="vlm_settings_thinking_effort_high">High</string>
 </resources>

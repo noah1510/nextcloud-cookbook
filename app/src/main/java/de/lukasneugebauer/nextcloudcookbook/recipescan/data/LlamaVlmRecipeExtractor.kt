@@ -6,6 +6,7 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.ScannedRecipeDraft
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInferenceProgress
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSpec
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.RecipeJsonGrammar
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.parser.ScannedRecipeParser
 import kotlinx.coroutines.CancellationException
@@ -40,6 +41,7 @@ class LlamaVlmRecipeExtractor
             cropRect: CropRect,
             rotationDegrees: Int,
             modelSpec: VlmModelSpec,
+            thinkingConfig: VlmThinkingConfig = VlmThinkingConfig(),
             existingCategories: List<String> = emptyList(),
             onProgress: (VlmInferenceProgress) -> Unit,
         ): Result<ScannedRecipeDraft> =
@@ -71,9 +73,17 @@ class LlamaVlmRecipeExtractor
                         )
 
                     coroutineContext.ensureActive()
+                    val thinkingPreviewBuffer = StringBuilder()
                     val previewBuffer = StringBuilder()
                     val nThreads = selectOptimalThreadCount()
                     val sampling = modelSpec.samplingConfig
+                    val useThinking = modelSpec.supportsThinking && thinkingConfig.enabled
+                    val assistantPrefix =
+                        if (useThinking) {
+                            modelSpec.enableThinkingPrefix
+                        } else {
+                            modelSpec.disableThinkingPrefix
+                        }
 
                     val rawJson =
                         LlamaMtmdBridge.extractRecipeJson(
@@ -84,7 +94,7 @@ class LlamaVlmRecipeExtractor
                             imageHeight = preparedImage.height,
                             systemPrompt = RecipeJsonGrammar.SYSTEM_PROMPT,
                             userPrompt = RecipeJsonGrammar.buildUserPrompt(existingCategories),
-                            assistantPrefix = modelSpec.disableThinkingPrefix,
+                            assistantPrefix = assistantPrefix,
                             gbnfGrammar = RecipeJsonGrammar.GBNF,
                             nThreads = nThreads,
                             nCtx = DEFAULT_CONTEXT_TOKENS,
@@ -94,6 +104,8 @@ class LlamaVlmRecipeExtractor
                             minP = sampling.minP,
                             repeatPenalty = sampling.repeatPenalty,
                             maxTokens = sampling.maxTokens,
+                            thinkingStopMarker = if (useThinking) modelSpec.thinkingStopMarker else "",
+                            maxThinkingTokens = if (useThinking) modelSpec.maxThinkingTokens else 0,
                             callback =
                                 object : LlamaMtmdBridge.ProgressCallback {
                                     override fun onStage(
@@ -108,6 +120,19 @@ class LlamaVlmRecipeExtractor
 
                                             LlamaMtmdBridge.STAGE_ENCODING_IMAGE ->
                                                 onProgress(VlmInferenceProgress.EncodingImage)
+
+                                            LlamaMtmdBridge.STAGE_THINKING -> {
+                                                if (tokenPiece.isNotEmpty()) {
+                                                    thinkingPreviewBuffer.append(tokenPiece)
+                                                }
+                                                onProgress(
+                                                    VlmInferenceProgress.Thinking(
+                                                        tokensGenerated = tokensGenerated,
+                                                        partialPreview =
+                                                            thinkingPreviewBuffer.takeLast(PREVIEW_SNIPPET_LENGTH).toString(),
+                                                    ),
+                                                )
+                                            }
 
                                             LlamaMtmdBridge.STAGE_GENERATING -> {
                                                 if (tokenPiece.isNotEmpty()) {

@@ -8,10 +8,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import de.lukasneugebauer.nextcloudcookbook.category.domain.repository.CategoryRepository
 import de.lukasneugebauer.nextcloudcookbook.core.util.DataResult
 import de.lukasneugebauer.nextcloudcookbook.recipe.util.RecipeConstants.UNCATEGORIZED_RECIPE
-import de.lukasneugebauer.nextcloudcookbook.recipescan.data.ScannedRecipeDraftStore
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmImagePreprocessor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
-import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.VlmRecipeExtractor
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.CropRect
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
@@ -19,6 +17,9 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmInference
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelSelection
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.service.RecipeExtractionManager
+import de.lukasneugebauer.nextcloudcookbook.recipescan.service.RecipeExtractionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +52,7 @@ sealed interface ScanRecipeStep {
         val cropRect: CropRect,
         val rotationDegrees: Int,
         val progress: VlmInferenceProgress,
+        val modelDisplayName: String? = null,
     ) : ScanRecipeStep
 
     data class Extracted(
@@ -89,8 +91,7 @@ class ScanRecipeViewModel
     constructor(
         private val modelRepository: VlmModelRepository,
         private val imagePreprocessor: VlmImagePreprocessor,
-        private val recipeExtractor: VlmRecipeExtractor,
-        private val draftStore: ScannedRecipeDraftStore,
+        private val extractionManager: RecipeExtractionManager,
         private val categoryRepository: CategoryRepository,
     ) : ViewModel() {
         private val _uiState =
@@ -102,7 +103,6 @@ class ScanRecipeViewModel
         val uiState: StateFlow<ScanRecipeUiState> = _uiState.asStateFlow()
 
         private var previewJob: Job? = null
-        private var extractionJob: Job? = null
         private var existingCategories: List<String> = emptyList()
 
         init {
@@ -119,13 +119,15 @@ class ScanRecipeViewModel
                 }.launchIn(viewModelScope)
             combine(
                 modelRepository.selectedModelIdFlow,
+                modelRepository.localThinkingConfigFlow,
                 modelRepository.modelStates,
                 modelRepository.useOpenAiCompatibleFlow,
                 modelRepository.openAiConfigFlow,
-            ) { selectedId, states, useOpenAi, openAiConfig ->
+            ) { selectedId, localThinkingConfig, states, useOpenAi, openAiConfig ->
                 val (activeSelection, isReady) =
                     resolveActiveSelection(
                         selectedId = selectedId,
+                        localThinkingConfig = localThinkingConfig,
                         states = states,
                         useOpenAiCompatible = useOpenAi,
                         openAiConfig = openAiConfig,
@@ -156,6 +158,81 @@ class ScanRecipeViewModel
                     )
                 }
             }.launchIn(viewModelScope)
+
+            extractionManager.state
+                .onEach { extractionState ->
+                    when (extractionState) {
+                        is RecipeExtractionState.Idle -> {
+                            _uiState.update { current ->
+                                if (current.step is ScanRecipeStep.Extracting) {
+                                    current.copy(
+                                        step =
+                                            if (current.isActiveModelReady) {
+                                                ScanRecipeStep.SelectImage
+                                            } else {
+                                                ScanRecipeStep.ModelRequired
+                                            },
+                                    )
+                                } else {
+                                    current
+                                }
+                            }
+                        }
+
+                        is RecipeExtractionState.Running -> {
+                            _uiState.update { current ->
+                                current.copy(
+                                    step =
+                                        ScanRecipeStep.Extracting(
+                                            imageUri = extractionState.imageUri,
+                                            cropRect = extractionState.cropRect,
+                                            rotationDegrees = extractionState.rotationDegrees,
+                                            progress = extractionState.progress,
+                                            modelDisplayName = extractionState.selection.displayName,
+                                        ),
+                                )
+                            }
+                        }
+
+                        is RecipeExtractionState.Succeeded -> {
+                            _uiState.update { current ->
+                                current.copy(step = ScanRecipeStep.Extracted(extractionState.draftId))
+                            }
+                        }
+
+                        is RecipeExtractionState.Failed -> {
+                            _uiState.update { current ->
+                                current.copy(
+                                    step =
+                                        ScanRecipeStep.Error(
+                                            message = extractionState.message,
+                                            imageUri = extractionState.imageUri,
+                                            cropRect = extractionState.cropRect,
+                                            rotationDegrees = extractionState.rotationDegrees,
+                                        ),
+                                )
+                            }
+                        }
+
+                        is RecipeExtractionState.Cancelled -> {
+                            _uiState.update { current ->
+                                current.copy(
+                                    step =
+                                        ScanRecipeStep.CropImage(
+                                            imageUri = extractionState.imageUri,
+                                            previewBitmap = null,
+                                            isLoadingPreview = true,
+                                            previewError = null,
+                                            cropRect = extractionState.cropRect,
+                                            rotationDegrees = extractionState.rotationDegrees,
+                                        ),
+                                )
+                            }
+                            loadPreviewBitmap(extractionState.imageUri, extractionState.rotationDegrees)
+                            extractionManager.clearTerminalState()
+                        }
+                    }
+                }.launchIn(viewModelScope)
         }
 
         fun downloadModel(modelId: String) {
@@ -180,6 +257,7 @@ class ScanRecipeViewModel
 
         fun onImageSelected(uri: Uri) {
             previewJob?.cancel()
+            extractionManager.clearTerminalState()
             _uiState.update {
                 it.copy(
                     step =
@@ -267,7 +345,7 @@ class ScanRecipeViewModel
 
         fun backToImageSelection() {
             previewJob?.cancel()
-            cancelExtraction()
+            extractionManager.cancelExtraction(clearState = true)
             _uiState.update { current ->
                 current.copy(
                     step = if (current.isActiveModelReady) ScanRecipeStep.SelectImage else ScanRecipeStep.ModelRequired,
@@ -292,83 +370,30 @@ class ScanRecipeViewModel
                     else -> return
                 }
 
-            val activeSelection = current.activeSelection
-            extractionJob?.cancel()
-            extractionJob =
-                viewModelScope.launch {
-                    _uiState.update {
-                        it.copy(
-                            step =
-                                ScanRecipeStep.Extracting(
-                                    imageUri = imageUri,
-                                    cropRect = cropRect,
-                                    rotationDegrees = rotationDegrees,
-                                    progress = VlmInferenceProgress.PreparingImage,
-                                ),
-                        )
-                    }
-
-                    try {
-                        val result =
-                            recipeExtractor.extractRecipe(
-                                imageUri = imageUri,
-                                cropRect = cropRect,
-                                rotationDegrees = rotationDegrees,
-                                selection = activeSelection,
-                                existingCategories = existingCategories,
-                                onProgress = { progress ->
-                                    _uiState.update { state ->
-                                        val extracting = state.step as? ScanRecipeStep.Extracting ?: return@update state
-                                        state.copy(step = extracting.copy(progress = progress))
-                                    }
-                                },
-                            )
-
-                        result
-                            .onSuccess { draft ->
-                                val draftId = draftStore.put(draft)
-                                _uiState.update { it.copy(step = ScanRecipeStep.Extracted(draftId)) }
-                            }.onFailure { throwable ->
-                                _uiState.update {
-                                    it.copy(
-                                        step =
-                                            ScanRecipeStep.Error(
-                                                message = throwable.message ?: "Recipe extraction failed.",
-                                                imageUri = imageUri,
-                                                cropRect = cropRect,
-                                                rotationDegrees = rotationDegrees,
-                                            ),
-                                    )
-                                }
-                            }
-                    } catch (e: CancellationException) {
-                        _uiState.update {
-                            it.copy(
-                                step =
-                                    ScanRecipeStep.CropImage(
-                                        imageUri = imageUri,
-                                        previewBitmap = null,
-                                        isLoadingPreview = true,
-                                        previewError = null,
-                                        cropRect = cropRect,
-                                        rotationDegrees = rotationDegrees,
-                                    ),
-                            )
-                        }
-                        loadPreviewBitmap(imageUri, rotationDegrees)
-                        throw e
-                    }
-                }
+            extractionManager.startExtraction(
+                imageUri = imageUri,
+                cropRect = cropRect,
+                rotationDegrees = rotationDegrees,
+                selection = current.activeSelection,
+                existingCategories = existingCategories,
+            )
         }
 
         fun cancelExtraction() {
-            recipeExtractor.cancelExtraction()
-            extractionJob?.cancel()
-            extractionJob = null
+            extractionManager.cancelExtraction()
+        }
+
+        fun onExtractedNavigated() {
+            extractionManager.clearTerminalState()
+        }
+
+        fun dismissResultNotification() {
+            extractionManager.dismissResultNotification()
         }
 
         fun backToCropFromError() {
             val errorStep = _uiState.value.step as? ScanRecipeStep.Error ?: return
+            extractionManager.clearTerminalState()
             val uri = errorStep.imageUri
             if (uri == null) {
                 backToImageSelection()
@@ -441,6 +466,7 @@ class ScanRecipeViewModel
 
         private fun resolveActiveSelection(
             selectedId: String,
+            localThinkingConfig: VlmThinkingConfig,
             states: Map<String, VlmModelDownloadState>,
             useOpenAiCompatible: Boolean,
             openAiConfig: OpenAiCompatibleConfig,
@@ -450,20 +476,19 @@ class ScanRecipeViewModel
             }
             val selected = VlmModelCatalog.findById(selectedId)
             if (states[selected.id] is VlmModelDownloadState.Installed) {
-                return VlmModelSelection.Local(selected) to true
+                return VlmModelSelection.Local(selected, localThinkingConfig) to true
             }
             val firstInstalled =
                 VlmModelCatalog.allModels.firstOrNull { states[it.id] is VlmModelDownloadState.Installed }
             return if (firstInstalled != null) {
-                VlmModelSelection.Local(firstInstalled) to true
+                VlmModelSelection.Local(firstInstalled, localThinkingConfig) to true
             } else {
-                VlmModelSelection.Local(selected) to false
+                VlmModelSelection.Local(selected, localThinkingConfig) to false
             }
         }
 
         override fun onCleared() {
             super.onCleared()
             previewJob?.cancel()
-            recipeExtractor.cancelExtraction()
         }
     }

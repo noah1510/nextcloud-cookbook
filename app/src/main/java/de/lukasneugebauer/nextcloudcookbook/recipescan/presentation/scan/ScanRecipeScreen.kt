@@ -1,7 +1,10 @@
 package de.lukasneugebauer.nextcloudcookbook.recipescan.presentation.scan
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,9 +59,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.generated.destinations.RecipeCreateScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.ScanRecipeScreenDestination
@@ -86,6 +92,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val imageProcessingFailedMessage = stringResource(id = R.string.error_image_processing_failed)
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -109,6 +116,24 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
             uri?.let { handleSelectedUri(it) }
         }
 
+    val notificationPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            viewModel.startExtraction()
+        }
+
+    val startExtractionWithNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startExtraction()
+        }
+    }
+
     val launchCamera: () -> Unit = {
         runCatching { createScanPhotoUri(context) }
             .onSuccess { uri ->
@@ -126,10 +151,20 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
     }
 
     val extractedStep = uiState.step as? ScanRecipeStep.Extracted
-    LaunchedEffect(extractedStep?.draftId) {
+    LaunchedEffect(extractedStep?.draftId, lifecycleOwner) {
         val draftId = extractedStep?.draftId ?: return@LaunchedEffect
-        navigator.navigate(RecipeCreateScreenDestination(draftId = draftId)) {
-            popUpTo(ScanRecipeScreenDestination) { inclusive = true }
+        lifecycleOwner.withResumed {
+            viewModel.onExtractedNavigated()
+            navigator.navigate(RecipeCreateScreenDestination(draftId = draftId)) {
+                popUpTo(ScanRecipeScreenDestination) { inclusive = true }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.step is ScanRecipeStep.Error, lifecycleOwner) {
+        if (uiState.step !is ScanRecipeStep.Error) return@LaunchedEffect
+        lifecycleOwner.withResumed {
+            viewModel.dismissResultNotification()
         }
     }
 
@@ -140,7 +175,6 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = {
-                            viewModel.cancelExtraction()
                             navigator.navigateUp()
                         },
                     ) {
@@ -204,7 +238,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
                     onCropRectChange = viewModel::updateCropRect,
                     onRotateClick = viewModel::rotateImageClockwise,
                     onResetCropClick = viewModel::resetCrop,
-                    onExtractClick = viewModel::startExtraction,
+                    onExtractClick = startExtractionWithNotificationPermission,
                     onChangePhotoClick = viewModel::backToImageSelection,
                 )
             }
@@ -212,7 +246,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
             is ScanRecipeStep.Extracting -> {
                 ExtractingContent(
                     progress = step.progress,
-                    activeModelName = uiState.activeSelection.displayName,
+                    activeModelName = step.modelDisplayName ?: uiState.activeSelection.displayName,
                     modifier = contentModifier,
                     onCancelClick = viewModel::cancelExtraction,
                 )
@@ -229,7 +263,7 @@ fun AnimatedVisibilityScope.ScanRecipeScreen(
                     message = step.message,
                     hasImage = step.imageUri != null,
                     modifier = contentModifier,
-                    onRetryClick = viewModel::startExtraction,
+                    onRetryClick = startExtractionWithNotificationPermission,
                     onBackToCropClick = viewModel::backToCropFromError,
                     onSelectAnotherPhotoClick = viewModel::backToImageSelection,
                 )
@@ -607,6 +641,9 @@ private fun ExtractingContent(
                 is VlmInferenceProgress.RequestingRemote ->
                     stringResource(id = R.string.recipe_scan_stage_requesting_remote)
 
+                is VlmInferenceProgress.Thinking ->
+                    stringResource(id = R.string.recipe_scan_stage_thinking, progress.tokensGenerated)
+
                 is VlmInferenceProgress.Generating ->
                     stringResource(id = R.string.recipe_scan_stage_generating, progress.tokensGenerated)
 
@@ -633,7 +670,13 @@ private fun ExtractingContent(
             }
         }
 
-        if (progress is VlmInferenceProgress.Generating && progress.partialPreview.isNotBlank()) {
+        val partialPreview =
+            when (progress) {
+                is VlmInferenceProgress.Thinking -> progress.partialPreview
+                is VlmInferenceProgress.Generating -> progress.partialPreview
+                else -> ""
+            }
+        if (partialPreview.isNotBlank()) {
             Spacer(modifier = Modifier.height(16.dp))
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -643,7 +686,7 @@ private fun ExtractingContent(
                     ),
             ) {
                 Text(
-                    text = progress.partialPreview,
+                    text = partialPreview,
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,

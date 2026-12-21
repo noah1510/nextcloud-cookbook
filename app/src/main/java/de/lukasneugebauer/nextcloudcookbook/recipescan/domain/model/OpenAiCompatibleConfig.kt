@@ -10,6 +10,8 @@ data class OpenAiCompatibleConfig(
     val baseUrl: String = "",
     val apiKey: String = "",
     val modelId: String = "",
+    val thinkingEnabled: Boolean = false,
+    val thinkingEffort: VlmThinkingEffort = VlmThinkingEffort.MEDIUM,
 ) {
     val normalizedBaseUrl: String
         get() = normalizeBaseUrl(baseUrl)

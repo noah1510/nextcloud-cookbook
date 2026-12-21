@@ -5,6 +5,7 @@ import de.lukasneugebauer.nextcloudcookbook.core.util.UiText
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.LocalConfigurationDiagnostics
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiCompatibleVlmClient
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiConfigurationDiagnostics
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.OpenAiModelInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.data.VlmModelRepository
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.DeviceCapabilityInfo
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.OpenAiCompatibleConfig
@@ -13,6 +14,8 @@ import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckResu
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmCheckStatus
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelCatalog
 import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmModelDownloadState
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingConfig
+import de.lukasneugebauer.nextcloudcookbook.recipescan.domain.model.VlmThinkingEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +41,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -67,6 +71,7 @@ class VlmModelSettingsViewModelUnitTest {
             ),
         )
         whenever(modelRepository.selectedModelIdFlow).thenReturn(MutableStateFlow(VlmModelCatalog.DEFAULT_MODEL_ID))
+        whenever(modelRepository.localThinkingConfigFlow).thenReturn(MutableStateFlow(VlmThinkingConfig()))
         whenever(modelRepository.modelStates).thenReturn(
             MutableStateFlow<Map<String, VlmModelDownloadState>>(emptyMap()),
         )
@@ -226,6 +231,49 @@ class VlmModelSettingsViewModelUnitTest {
             advanceUntilIdle()
             assertEquals(2, invocationCount)
             assertFalse(viewModel.uiState.value.openAiTest.isRunning)
+        }
+
+    @Test
+    fun `persists local thinking toggle and updates OpenAI thinking capability visibility`() =
+        runTest {
+            whenever(openAiClient.listModelsWithCapabilities(any())).thenReturn(
+                Result.success(
+                    listOf(
+                        OpenAiModelInfo(id = "reasoning-model", supportsReasoningEffort = true),
+                        OpenAiModelInfo(id = "plain-model", supportsReasoningEffort = false),
+                    ),
+                ),
+            )
+
+            val viewModel = createViewModel()
+            runCurrent()
+
+            viewModel.setLocalThinkingEnabled(true)
+            advanceUntilIdle()
+            verify(modelRepository).setLocalThinkingEnabled(true)
+
+            viewModel.onOpenAiBaseUrlChange("https://openrouter.ai/api/v1")
+            viewModel.loadOpenAiModels()
+            advanceUntilIdle()
+
+            viewModel.selectOpenAiModel("plain-model")
+            assertFalse(viewModel.uiState.value.selectedOpenAiModelSupportsThinking)
+
+            viewModel.selectOpenAiModel("reasoning-model")
+            assertTrue(viewModel.uiState.value.selectedOpenAiModelSupportsThinking)
+
+            viewModel.onOpenAiThinkingEnabledChange(true)
+            viewModel.onOpenAiThinkingEffortChange(VlmThinkingEffort.HIGH)
+            viewModel.saveAndUseOpenAi()
+            advanceUntilIdle()
+
+            verify(modelRepository).saveOpenAiCompatibleSettings(
+                baseUrl = "https://openrouter.ai/api/v1",
+                apiKey = "",
+                modelId = "reasoning-model",
+                thinkingEnabled = true,
+                thinkingEffort = VlmThinkingEffort.HIGH,
+            )
         }
 
     private fun createViewModel(): VlmModelSettingsViewModel =

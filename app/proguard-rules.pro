@@ -55,3 +55,11 @@
 
 # Add missing rule til https://github.com/coil-kt/coil/pull/2885 has been released
 -dontwarn coil3.PlatformContext
+
+# Keep JNI bridge and progress callback for native llama.cpp multimodal inference
+-keep class de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge {
+    *;
+}
+-keep class de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge$ProgressCallback {
+    *;
+}

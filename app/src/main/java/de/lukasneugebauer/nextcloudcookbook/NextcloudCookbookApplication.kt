@@ -11,6 +11,8 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.util.DebugLogger
 import dagger.hilt.android.HiltAndroidApp
 import de.lukasneugebauer.nextcloudcookbook.core.util.OkHttpClientProvider
+import de.lukasneugebauer.nextcloudcookbook.recipescan.data.jni.LlamaMtmdBridge
+import de.lukasneugebauer.nextcloudcookbook.recipescan.service.AppForegroundTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +37,9 @@ class NextcloudCookbookApplication :
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
 
+    @Inject
+    lateinit var appForegroundTracker: AppForegroundTracker
+
     override val workManagerConfiguration: Configuration
         get() =
             Configuration
@@ -46,7 +51,9 @@ class NextcloudCookbookApplication :
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(appForegroundTracker)
         initializeTimber()
+        LlamaMtmdBridge.initialize(applicationInfo.nativeLibraryDir)
         initializeImageLoader()
     }
 

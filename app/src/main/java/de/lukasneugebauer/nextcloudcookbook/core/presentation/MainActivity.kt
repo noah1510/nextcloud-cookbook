@@ -47,6 +47,8 @@ import com.ramcosta.composedestinations.DestinationsNavHost
 import com.ramcosta.composedestinations.animations.NavHostAnimatedDestinationStyle
 import com.ramcosta.composedestinations.annotation.NavHostGraph
 import com.ramcosta.composedestinations.generated.destinations.DownloadRecipeScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.RecipeCreateScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.ScanRecipeScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.SplashScreenDestination
 import com.ramcosta.composedestinations.generated.navgraphs.MainNavGraph
 import com.ramcosta.composedestinations.manualcomposablecalls.composable
@@ -87,6 +89,7 @@ class MainActivity : ComponentActivity() {
             val authState by viewModel.authState.collectAsState()
             val intent by viewModel.intentState.collectAsState()
             val sharedText by viewModel.sharedTextState.collectAsState()
+            val openRecipeScan by viewModel.openRecipeScanState.collectAsState()
             val splashState by viewModel.splashState.collectAsState()
             val credentials: Credentials? by remember {
                 derivedStateOf {
@@ -117,6 +120,8 @@ class MainActivity : ComponentActivity() {
                     intent = intent,
                     sharedText = sharedText,
                     onSharedTextHandled = viewModel::onSharedTextHandled,
+                    openRecipeScan = openRecipeScan,
+                    onOpenRecipeScanHandled = viewModel::onOpenRecipeScanHandled,
                 )
             }
         }
@@ -138,6 +143,8 @@ fun NextcloudCookbookApp(
     intent: Intent?,
     sharedText: String?,
     onSharedTextHandled: () -> Unit,
+    openRecipeScan: Boolean,
+    onOpenRecipeScanHandled: () -> Unit,
 ) {
     NextcloudCookbookTheme {
         val navController = rememberNavController()
@@ -224,6 +231,22 @@ fun NextcloudCookbookApp(
                 popUpTo(DownloadRecipeScreenDestination) { inclusive = true }
             }
             onSharedTextHandled()
+        }
+
+        LaunchedEffect(openRecipeScan, currentDestination, credentials) {
+            if (!openRecipeScan || credentials == null) return@LaunchedEffect
+            if (currentDestination == null || currentDestination == SplashScreenDestination) {
+                return@LaunchedEffect
+            }
+
+            if (currentDestination != ScanRecipeScreenDestination &&
+                currentDestination != RecipeCreateScreenDestination
+            ) {
+                appNavigator.navigate(ScanRecipeScreenDestination) {
+                    launchSingleTop = true
+                }
+            }
+            onOpenRecipeScanHandled()
         }
 
         val layoutDirection = LocalLayoutDirection.current

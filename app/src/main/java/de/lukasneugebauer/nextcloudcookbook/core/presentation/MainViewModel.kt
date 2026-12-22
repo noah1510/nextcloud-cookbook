@@ -9,6 +9,7 @@ import de.lukasneugebauer.nextcloudcookbook.core.domain.repository.AccountReposi
 import de.lukasneugebauer.nextcloudcookbook.core.domain.state.AuthState
 import de.lukasneugebauer.nextcloudcookbook.core.domain.state.SplashState
 import de.lukasneugebauer.nextcloudcookbook.core.util.Resource
+import de.lukasneugebauer.nextcloudcookbook.recipescan.service.RecipeScanNotificationHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -34,6 +35,9 @@ class MainViewModel
         private val _sharedTextState = MutableStateFlow<String?>(null)
         val sharedTextState: StateFlow<String?> = _sharedTextState
 
+        private val _openRecipeScanState = MutableStateFlow(false)
+        val openRecipeScanState: StateFlow<Boolean> = _openRecipeScanState
+
         init {
             getLoginCredentials()
         }
@@ -53,10 +57,18 @@ class MainViewModel
                     _sharedTextState.update { sharedText }
                 }
             }
+
+            if (intent.getBooleanExtra(RecipeScanNotificationHelper.EXTRA_OPEN_RECIPE_SCAN, false)) {
+                _openRecipeScanState.update { true }
+            }
         }
 
         fun onSharedTextHandled() {
             _sharedTextState.update { null }
+        }
+
+        fun onOpenRecipeScanHandled() {
+            _openRecipeScanState.update { false }
         }
 
         private fun getLoginCredentials() {

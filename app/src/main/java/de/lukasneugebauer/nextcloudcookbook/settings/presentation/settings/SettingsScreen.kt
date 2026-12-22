@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
@@ -47,6 +48,7 @@ import com.ramcosta.composedestinations.generated.destinations.LibrariesScreenDe
 import com.ramcosta.composedestinations.generated.destinations.RecipeImageUploadFolderScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.SplashScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.StartScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.VlmModelSettingsScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import de.lukasneugebauer.nextcloudcookbook.BuildConfig
 import de.lukasneugebauer.nextcloudcookbook.R
@@ -98,6 +100,9 @@ fun AnimatedVisibilityScope.SettingsScreen(
                     recipeImageUploadFolder = currentState.recipeImageUploadFolder,
                     onRecipeImageUploadFolderClick = {
                         navigator.navigate(RecipeImageUploadFolderScreenDestination)
+                    },
+                    onVlmSettingsClick = {
+                        navigator.navigate(VlmModelSettingsScreenDestination)
                     },
                     onLogoutClick = {
                         viewModel.logout {
@@ -165,6 +170,7 @@ fun SettingsLayout(
     onShowRecipeSyntaxIndicatorChange: (Boolean) -> Unit,
     recipeImageUploadFolder: String,
     onRecipeImageUploadFolderClick: () -> Unit,
+    onVlmSettingsClick: () -> Unit,
     onLogoutClick: () -> Unit,
     onPrivacyClick: () -> Unit,
     onLicenseClick: () -> Unit,
@@ -190,6 +196,7 @@ fun SettingsLayout(
             onShowRecipeSyntaxIndicatorChange = onShowRecipeSyntaxIndicatorChange,
             recipeImageUploadFolder = recipeImageUploadFolder,
             onRecipeImageUploadFolderClick = onRecipeImageUploadFolderClick,
+            onVlmSettingsClick = onVlmSettingsClick,
         )
         Spacer(modifier = Modifier.size(size = dimensionResource(R.dimen.padding_m)))
         SettingsGroupAccount(onLogoutClick = onLogoutClick)
@@ -225,6 +232,7 @@ fun ColumnScope.SettingsGroupGeneral(
     onShowRecipeSyntaxIndicatorChange: (Boolean) -> Unit,
     recipeImageUploadFolder: String,
     onRecipeImageUploadFolderClick: () -> Unit,
+    onVlmSettingsClick: () -> Unit,
 ) {
     Text(
         text = stringResource(R.string.settings_general),
@@ -282,6 +290,21 @@ fun ColumnScope.SettingsGroupGeneral(
         leadingContent = {
             Icon(
                 imageVector = Icons.Outlined.Folder,
+                contentDescription = null,
+            )
+        },
+    )
+    ListItem(
+        headlineContent = {
+            Text(text = stringResource(R.string.vlm_settings_title))
+        },
+        modifier = Modifier.clickable(onClick = onVlmSettingsClick),
+        supportingContent = {
+            Text(text = stringResource(R.string.vlm_settings_subtitle))
+        },
+        leadingContent = {
+            Icon(
+                imageVector = Icons.Outlined.DocumentScanner,
                 contentDescription = null,
             )
         },
@@ -500,6 +523,7 @@ private fun SettingsContentPreview() {
             onShowRecipeSyntaxIndicatorChange = {},
             recipeImageUploadFolder = ".de.lukasneugebauer.nextcloudcookbook",
             onRecipeImageUploadFolderClick = {},
+            onVlmSettingsClick = {},
             onLogoutClick = {},
             onPrivacyClick = {},
             onLicenseClick = {},

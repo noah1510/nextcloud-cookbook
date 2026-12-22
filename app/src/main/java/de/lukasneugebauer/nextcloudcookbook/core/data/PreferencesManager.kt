@@ -16,8 +16,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import de.lukasneugebauer.nextcloudcookbook.core.domain.model.NcAccount
 import de.lukasneugebauer.nextcloudcookbook.core.domain.model.RecipeOfTheDay
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
+import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_LOCAL_VLM_MAX_OUTPUT_TOKENS
+import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_LOCAL_VLM_MAX_THINKING_TOKENS
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_RECIPE_OF_THE_DAY_ID
+import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.DEFAULT_VLM_MODEL_ID
 import de.lukasneugebauer.nextcloudcookbook.core.util.Constants.IS_SHOW_INGREDIENT_SYNTAX_INDICATOR_DEFAULT
 import de.lukasneugebauer.nextcloudcookbook.settings.util.SettingsConstants.STAY_AWAKE_DEFAULT
 import de.lukasneugebauer.nextcloudcookbook.settings.util.SettingsConstants.STAY_AWAKE_KEY
@@ -93,6 +96,18 @@ class PreferencesManager
             val RECIPE_OF_THE_DAY_UPDATED_AT = longPreferencesKey("recipe_of_the_day_updated_at")
             val ALLOW_SELF_SIGNED_CERTIFICATES = booleanPreferencesKey("allow_self_signed_certificates")
             val IS_SHOW_INGREDIENT_SYNTAX_INDICATOR = booleanPreferencesKey("is_show_ingredient_syntax_indicator")
+            val SELECTED_VLM_MODEL_ID = stringPreferencesKey("selected_vlm_model_id")
+            val LOCAL_VLM_THINKING_ENABLED = booleanPreferencesKey("local_vlm_thinking_enabled")
+            val LOCAL_VLM_THINKING_EFFORT = stringPreferencesKey("local_vlm_thinking_effort")
+            val LOCAL_VLM_MAX_OUTPUT_TOKENS = intPreferencesKey("local_vlm_max_output_tokens")
+            val LOCAL_VLM_MAX_THINKING_TOKENS = intPreferencesKey("local_vlm_max_thinking_tokens")
+            val CUSTOM_VLM_MODELS_JSON = stringPreferencesKey("custom_vlm_models_json")
+            val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
+            val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+            val OPENAI_MODEL_ID = stringPreferencesKey("openai_model_id")
+            val OPENAI_THINKING_ENABLED = booleanPreferencesKey("openai_thinking_enabled")
+            val OPENAI_THINKING_EFFORT = stringPreferencesKey("openai_thinking_effort")
+            val USE_OPENAI_COMPATIBLE = booleanPreferencesKey("use_openai_compatible")
         }
 
         val preferencesFlow =
@@ -120,6 +135,23 @@ class PreferencesManager
                             ?: DEFAULT_RECIPE_IMAGE_UPLOAD_FOLDER
                     val allowSelfSignedCertificates =
                         preferences[PreferencesKeys.ALLOW_SELF_SIGNED_CERTIFICATES] ?: ALLOW_SELF_SIGNED_CERTIFICATES_DEFAULT
+                    val selectedVlmModelId =
+                        preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] ?: DEFAULT_VLM_MODEL_ID
+                    val localVlmThinkingEnabled = preferences[PreferencesKeys.LOCAL_VLM_THINKING_ENABLED] ?: false
+                    val localVlmThinkingEffort = preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] ?: "medium"
+                    val localVlmMaxOutputTokens =
+                        preferences[PreferencesKeys.LOCAL_VLM_MAX_OUTPUT_TOKENS]
+                            ?: DEFAULT_LOCAL_VLM_MAX_OUTPUT_TOKENS
+                    val localVlmMaxThinkingTokens =
+                        preferences[PreferencesKeys.LOCAL_VLM_MAX_THINKING_TOKENS]
+                            ?: DEFAULT_LOCAL_VLM_MAX_THINKING_TOKENS
+                    val customVlmModelsJson = preferences[PreferencesKeys.CUSTOM_VLM_MODELS_JSON] ?: ""
+                    val openAiBaseUrl = preferences[PreferencesKeys.OPENAI_BASE_URL] ?: ""
+                    val openAiApiKey = preferences[PreferencesKeys.OPENAI_API_KEY] ?: ""
+                    val openAiModelId = preferences[PreferencesKeys.OPENAI_MODEL_ID] ?: ""
+                    val openAiThinkingEnabled = preferences[PreferencesKeys.OPENAI_THINKING_ENABLED] ?: false
+                    val openAiThinkingEffort = preferences[PreferencesKeys.OPENAI_THINKING_EFFORT] ?: "medium"
+                    val useOpenAiCompatible = preferences[PreferencesKeys.USE_OPENAI_COMPATIBLE] ?: false
 
                     de.lukasneugebauer.nextcloudcookbook.core.domain.model.Preferences(
                         isShowIngredientSyntaxIndicator = isShowIngredientSyntaxIndicator,
@@ -143,6 +175,18 @@ class PreferencesManager
                             ),
                         allowSelfSignedCertificates = allowSelfSignedCertificates,
                         recipeImageUploadFolder = recipeImageUploadFolder,
+                        selectedVlmModelId = selectedVlmModelId,
+                        localVlmThinkingEnabled = localVlmThinkingEnabled,
+                        localVlmThinkingEffort = localVlmThinkingEffort,
+                        localVlmMaxOutputTokens = localVlmMaxOutputTokens,
+                        localVlmMaxThinkingTokens = localVlmMaxThinkingTokens,
+                        customVlmModelsJson = customVlmModelsJson,
+                        openAiBaseUrl = openAiBaseUrl,
+                        openAiApiKey = openAiApiKey,
+                        openAiModelId = openAiModelId,
+                        openAiThinkingEnabled = openAiThinkingEnabled,
+                        openAiThinkingEffort = openAiThinkingEffort,
+                        useOpenAiCompatible = useOpenAiCompatible,
                     )
                 }
 
@@ -181,6 +225,55 @@ class PreferencesManager
         suspend fun updateRecipeImageUploadFolder(recipeImageUploadFolder: String) =
             context.dataStore54.edit { preferences ->
                 preferences[PreferencesKeys.RECIPE_IMAGE_UPLOAD_FOLDER] = recipeImageUploadFolder
+            }
+
+        suspend fun updateSelectedVlmModelId(modelId: String) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.SELECTED_VLM_MODEL_ID] = modelId
+            }
+
+        suspend fun updateLocalVlmThinkingEnabled(enabled: Boolean) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_THINKING_ENABLED] = enabled
+            }
+
+        suspend fun updateLocalVlmThinkingEffort(effort: String) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_THINKING_EFFORT] = effort
+            }
+
+        suspend fun updateLocalVlmMaxOutputTokens(maxTokens: Int) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_MAX_OUTPUT_TOKENS] = maxTokens
+            }
+
+        suspend fun updateLocalVlmMaxThinkingTokens(maxTokens: Int) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.LOCAL_VLM_MAX_THINKING_TOKENS] = maxTokens
+            }
+
+        suspend fun updateCustomVlmModelsJson(json: String) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.CUSTOM_VLM_MODELS_JSON] = json
+            }
+
+        suspend fun updateOpenAiCompatibleSettings(
+            baseUrl: String,
+            apiKey: String,
+            modelId: String,
+            thinkingEnabled: Boolean,
+            thinkingEffort: String,
+        ) = context.dataStore54.edit { preferences ->
+            preferences[PreferencesKeys.OPENAI_BASE_URL] = baseUrl
+            preferences[PreferencesKeys.OPENAI_API_KEY] = apiKey
+            preferences[PreferencesKeys.OPENAI_MODEL_ID] = modelId
+            preferences[PreferencesKeys.OPENAI_THINKING_ENABLED] = thinkingEnabled
+            preferences[PreferencesKeys.OPENAI_THINKING_EFFORT] = thinkingEffort
+        }
+
+        suspend fun updateUseOpenAiCompatible(useOpenAiCompatible: Boolean) =
+            context.dataStore54.edit { preferences ->
+                preferences[PreferencesKeys.USE_OPENAI_COMPATIBLE] = useOpenAiCompatible
             }
 
         suspend fun clearPreferences() {
